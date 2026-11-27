@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <title>Macchina simulata (MQTT)</title>
+  <style>
+    body { font-family: sans-serif; padding: 20px; }
+    #stato { font-size: 28px; font-weight: bold; }
+    #log { font-family: monospace; white-space: pre; margin-top: 15px; }
+  </style>
+  <script type="importmap">
+  { "imports": { "mqtt": "https://unpkg.com/mqtt@5.10.1/dist/mqtt.esm.js" } }
+  </script>
+</head>
+<body>
+<h2>Macchina simulata: Macchina 1</h2>
+<p>Riceve i comandi ON/OFF, pubblica il suo stato e la temperatura ogni 2 secondi. Lascia aperta questa scheda.</p>
+<div id="connessione">Connessione al broker...</div>
+<div id="stato">Stato: SPENTA</div>
+<!-- Interruttore locale: come accendere/spegnere la macchina a mano, direttamente sul posto -->
+<button id="interruttore" style="margin-top:10px; padding:10px 16px; font-size:16px;">
+  Interruttore locale: accendi / spegni
+</button>
+<div id="log"></div>
+
+<script type="module">
+import mqtt from 'mqtt';
+
+// Devono coincidere con quelli di esperimento4.html
+const BROKER      = 'wss://test.mosquitto.org:8081';
+const TOPIC_TEMP  = 'unirc-diies-xr/macchina1/temperatura';
+const TOPIC_CMD   = 'unirc-diies-xr/macchina1/comando';
+const TOPIC_STATO = 'unirc-diies-xr/macchina1/stato';
+
+let accesa = false;
+
+const log = (testo) => {
+  const el = document.getElementById('log');
+  el.textContent = new Date().toLocaleTimeString() + '  ' + testo + '\n' + el.textContent;
+};
+
+const client = mqtt.connect(BROKER);
+
+// Pubblica lo stato con "retain": chi si collega dopo lo riceve subito
+function pubblicaStato() {
+  const stato = accesa ? 'ON' : 'OFF';
+  client.publish(TOPIC_STATO, stato, { retain: true });
+  document.getElementById('stato').textContent = 'Stato: ' + (accesa ? 'ACCESA' : 'SPENTA');
+  document.getElementById('stato').style.color = accesa ? 'green' : 'red';
+  log('stato pubblicato: ' + stato);
+}
+
+client.on('connect', () => {
+  document.getElementById('connessione').textContent = 'Connesso a ' + BROKER;
+  client.subscribe(TOPIC_CMD);
+  pubblicaStato();
+
+  // Temperatura: più alta quando la macchina è accesa
+  setInterval(() => {
+    const base = accesa ? 30 : 20;
+    const temperatura = (base + Math.random() * 3).toFixed(1);
+    client.publish(TOPIC_TEMP, temperatura);
+  }, 2000);
+});
+
+// Ricezione dei comandi dal visore
+client.on('message', (topic, messaggio) => {
+  const comando = messaggio.toString();
+  log('comando ricevuto: ' + comando);
+  if (comando === 'ON') accesa = true;
+  if (comando === 'OFF') accesa = false;
+  pubblicaStato(); // conferma il nuovo stato
+});
+
+// Interruttore locale: lo stato cambia dalla macchina, il pannello nel visore deve seguirlo
+document.getElementById('interruttore').addEventListener('click', () => {
+  accesa = !accesa;
+  log('interruttore locale: ' + (accesa ? 'ON' : 'OFF'));
+  pubblicaStato();
+});
+
+client.on('error', (e) => {
+  document.getElementById('connessione').textContent = 'Errore: ' + e.message;
+});
+</script>
+</body>
+</html>

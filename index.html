@@ -1,0 +1,155 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Esperimenti 1-2: cubo in AR e anchor persistente</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    #info { position: absolute; top: 10px; left: 10px; color: #fff; background: #0008; padding: 8px; }
+  </style>
+  <!-- three.js caricato da CDN: nessuna installazione necessaria -->
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/"
+    }
+  }
+  </script>
+</head>
+<body>
+<div id="info">Premi "START AR", guarda una superficie e premi il grilletto per posare il cubo.</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { ARButton } from 'three/addons/webxr/ARButton.js';
+
+const CHIAVE = 'uuidAnchorCubo'; // dove salvo l'id dell'anchor persistente
+
+// --- Scena di base ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(devicePixelRatio);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.01, 20);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x444444, 3));
+
+// Cubo da 10 cm, appoggiato sopra la superficie; nascosto finché non ha un anchor
+const geometria = new THREE.BoxGeometry(0.1, 0.1, 0.1).translate(0, 0.05, 0);
+const cubo = new THREE.Mesh(geometria, new THREE.MeshStandardMaterial({ color: 0x2196f3 }));
+cubo.matrixAutoUpdate = false;
+cubo.visible = false;
+scene.add(cubo);
+
+// Mirino che mostra dove cade lo sguardo sulle superfici reali
+const mirino = new THREE.Mesh(
+  new THREE.RingGeometry(0.04, 0.05, 32).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0xffffff })
+);
+mirino.matrixAutoUpdate = false;
+mirino.visible = false;
+scene.add(mirino);
+
+// Pulsante che avvia la sessione in realtà mista (passthrough)
+document.body.appendChild(ARButton.createButton(renderer, {
+  requiredFeatures: ['hit-test', 'anchors']
+}));
+
+let hitTestSource = null; // raggio dallo sguardo verso le superfici
+let ultimoHit = null;     // ultimo punto colpito sulla superficie
+let anchor = null;        // anchor a cui è agganciato il cubo
+let daPosare = false;     // il grilletto è stato premuto
+
+const controller = renderer.xr.getController(0);
+controller.addEventListener('select', () => { daPosare = true; });
+scene.add(controller);
+
+// Solo per i test sul PC con l'emulatore: la barra spaziatrice fa da grilletto
+addEventListener('keydown', (e) => { if (e.code === 'Space') daPosare = true; });
+
+// --- Avvio sessione ---
+renderer.xr.addEventListener('sessionstart', async () => {
+  const session = renderer.xr.getSession();
+  const viewerSpace = await session.requestReferenceSpace('viewer');
+  hitTestSource = await session.requestHitTestSource({ space: viewerSpace });
+
+  // Esperimento 2: se c'è un anchor salvato, lo ripristino
+  const uuid = localStorage.getItem(CHIAVE);
+  if (uuid && session.restorePersistentAnchor) {
+    try {
+      anchor = await session.restorePersistentAnchor(uuid);
+    } catch (e) {
+      console.warn('Anchor non ripristinato', e);
+      localStorage.removeItem(CHIAVE);
+    }
+  }
+});
+
+renderer.xr.addEventListener('sessionend', () => {
+  hitTestSource = null;
+  anchor = null;
+  cubo.visible = false;
+});
+
+// --- Crea l'anchor nel punto colpito e lo rende persistente ---
+function posaCubo(hit) {
+  const session = renderer.xr.getSession();
+  const vecchioAnchor = anchor;
+  const vecchioUuid = localStorage.getItem(CHIAVE);
+
+  // createAnchor va chiamato SUBITO, dentro il frame corrente:
+  // dopo un "await" il frame non è più valido (InvalidStateError)
+  hit.createAnchor().then(async (nuovo) => {
+    anchor = nuovo;
+
+    // Tengo un solo anchor: solo ora cancello quello vecchio
+    if (vecchioAnchor) vecchioAnchor.delete();
+    if (vecchioUuid && session.deletePersistentAnchor) {
+      try { await session.deletePersistentAnchor(vecchioUuid); } catch (e) { /* già cancellato */ }
+    }
+
+    if (nuovo.requestPersistentHandle) {
+      localStorage.setItem(CHIAVE, await nuovo.requestPersistentHandle());
+    }
+  }).catch(console.error);
+}
+
+// --- Ciclo di rendering: a ogni frame ---
+renderer.setAnimationLoop((tempo, frame) => {
+  if (frame) {
+    const refSpace = renderer.xr.getReferenceSpace();
+
+    // 1. Aggiorno il mirino sulla superficie guardata
+    if (hitTestSource) {
+      const risultati = frame.getHitTestResults(hitTestSource);
+      ultimoHit = risultati.length > 0 ? risultati[0] : null;
+      mirino.visible = ultimoHit !== null;
+      if (ultimoHit) mirino.matrix.fromArray(ultimoHit.getPose(refSpace).transform.matrix);
+    }
+
+    // 2. Se è stato premuto il grilletto, poso il cubo
+    if (daPosare && ultimoHit) posaCubo(ultimoHit);
+    daPosare = false;
+
+    // 3. Il cubo segue la posizione del suo anchor
+    if (anchor) {
+      const pose = frame.getPose(anchor.anchorSpace, refSpace);
+      cubo.visible = pose !== undefined && pose !== null;
+      if (pose) cubo.matrix.fromArray(pose.transform.matrix);
+    }
+  }
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>

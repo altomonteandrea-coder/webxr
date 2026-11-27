@@ -1,0 +1,5 @@
+# Strumenti scaricati: non vanno su GitHub
+platform-tools/
+*.nupkg
+*.zip
+mqttnet*/

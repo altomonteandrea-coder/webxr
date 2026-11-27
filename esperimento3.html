@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Esperimento 3: pannello IoT ancorato</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    #info { position: absolute; top: 10px; left: 10px; color: #fff; background: #0008; padding: 8px; }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/",
+      "mqtt": "https://unpkg.com/mqtt@5.10.1/dist/mqtt.esm.js"
+    }
+  }
+  </script>
+</head>
+<body>
+<div id="info">MQTT: connessione in corso...</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { ARButton } from 'three/addons/webxr/ARButton.js';
+import mqtt from 'mqtt';
+
+// --- Configurazione: per passare al broker locale basta cambiare BROKER ---
+const BROKER = 'wss://test.mosquitto.org:8081';          // broker pubblico di test
+// const BROKER = 'ws://localhost:9001';                  // Mosquitto sul PC (più avanti)
+const TOPIC  = 'unirc-diies-xr/macchina1/temperatura';
+const CHIAVE = 'uuidAnchorPannello';
+
+// --- Stato del "virtual object" della macchina ---
+let statoMqtt = 'connessione...';
+let temperatura = '--';
+let ultimoAggiornamento = '';
+
+// --- Scena di base ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(devicePixelRatio);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.01, 20);
+
+// --- Pannello: un rettangolo 30x15 cm con il testo disegnato su un canvas ---
+const canvas = document.createElement('canvas');
+canvas.width = 512;
+canvas.height = 256;
+const ctx = canvas.getContext('2d');
+const texture = new THREE.CanvasTexture(canvas);
+
+function disegnaPannello() {
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(0, 0, 512, 256);
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 36px sans-serif';
+  ctx.fillText('Macchina 1', 24, 50);
+  ctx.font = 'bold 90px sans-serif';
+  ctx.fillText(temperatura + ' °C', 24, 160);
+  ctx.font = '26px sans-serif';
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillText('MQTT: ' + statoMqtt + '   ' + ultimoAggiornamento, 24, 225);
+  texture.needsUpdate = true;
+  document.getElementById('info').textContent =
+    'MQTT: ' + statoMqtt + ' | temperatura: ' + temperatura + ' °C ' + ultimoAggiornamento;
+}
+
+const pannello = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.3, 0.15).translate(0, 0.1, 0), // in piedi, appena sopra la superficie
+  new THREE.MeshBasicMaterial({ map: texture, side: THREE.DoubleSide })
+);
+pannello.matrixAutoUpdate = false;
+pannello.visible = false;
+scene.add(pannello);
+disegnaPannello();
+
+// --- MQTT: ricevo i dati della macchina ---
+const client = mqtt.connect(BROKER);
+client.on('connect', () => {
+  statoMqtt = 'connesso';
+  client.subscribe(TOPIC);
+  disegnaPannello();
+});
+client.on('message', (topic, messaggio) => {
+  temperatura = messaggio.toString();
+  ultimoAggiornamento = new Date().toLocaleTimeString();
+  disegnaPannello();
+});
+client.on('error', (e) => { statoMqtt = 'errore'; disegnaPannello(); console.error(e); });
+client.on('close', () => { statoMqtt = 'disconnesso'; disegnaPannello(); });
+
+// --- Mirino sulle superfici reali ---
+const mirino = new THREE.Mesh(
+  new THREE.RingGeometry(0.04, 0.05, 32).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0xffffff })
+);
+mirino.matrixAutoUpdate = false;
+mirino.visible = false;
+scene.add(mirino);
+
+document.body.appendChild(ARButton.createButton(renderer, {
+  requiredFeatures: ['hit-test', 'anchors']
+}));
+
+let hitTestSource = null;
+let ultimoHit = null;
+let anchor = null;
+let daPosare = false;
+let avvisoPosa = false; // per scrivere l'avviso di diagnostica una volta sola
+
+const controller = renderer.xr.getController(0);
+controller.addEventListener('select', () => { daPosare = true; });
+scene.add(controller);
+
+// Solo per i test sul PC con l'emulatore: la barra spaziatrice fa da grilletto
+addEventListener('keydown', (e) => { if (e.code === 'Space') daPosare = true; });
+
+renderer.xr.addEventListener('sessionstart', async () => {
+  const session = renderer.xr.getSession();
+  const viewerSpace = await session.requestReferenceSpace('viewer');
+  hitTestSource = await session.requestHitTestSource({ space: viewerSpace });
+
+  // Ripristino il pannello dove era stato lasciato
+  const uuid = localStorage.getItem(CHIAVE);
+  if (uuid && !session.restorePersistentAnchor) {
+    console.warn('Diagnostica: questo browser non supporta il ripristino degli anchor persistenti');
+  }
+  if (uuid && session.restorePersistentAnchor) {
+    try {
+      anchor = await session.restorePersistentAnchor(uuid);
+      console.log('Diagnostica: anchor ripristinato', uuid);
+    } catch (e) {
+      console.warn('Anchor non ripristinato', e);
+      localStorage.removeItem(CHIAVE);
+    }
+  }
+});
+
+renderer.xr.addEventListener('sessionend', () => {
+  hitTestSource = null;
+  anchor = null;
+  pannello.visible = false;
+});
+
+function posaPannello(hit) {
+  const session = renderer.xr.getSession();
+  const vecchioAnchor = anchor;
+  const vecchioUuid = localStorage.getItem(CHIAVE);
+
+  // createAnchor va chiamato SUBITO, dentro il frame corrente:
+  // dopo un "await" il frame non è più valido (InvalidStateError)
+  hit.createAnchor().then(async (nuovo) => {
+    anchor = nuovo;
+
+    // Solo ora faccio pulizia del vecchio anchor
+    if (vecchioAnchor) vecchioAnchor.delete();
+    if (vecchioUuid && session.deletePersistentAnchor) {
+      try { await session.deletePersistentAnchor(vecchioUuid); } catch (e) { /* già cancellato */ }
+    }
+
+    if (nuovo.requestPersistentHandle) {
+      localStorage.setItem(CHIAVE, await nuovo.requestPersistentHandle());
+    }
+  }).catch(console.error);
+}
+
+renderer.setAnimationLoop((tempo, frame) => {
+  if (frame) {
+    const refSpace = renderer.xr.getReferenceSpace();
+
+    if (hitTestSource) {
+      const risultati = frame.getHitTestResults(hitTestSource);
+      ultimoHit = risultati.length > 0 ? risultati[0] : null;
+      mirino.visible = ultimoHit !== null;
+      if (ultimoHit) mirino.matrix.fromArray(ultimoHit.getPose(refSpace).transform.matrix);
+    }
+
+    if (daPosare && ultimoHit) posaPannello(ultimoHit);
+    daPosare = false;
+
+    if (anchor) {
+      const pose = frame.getPose(anchor.anchorSpace, refSpace);
+      if (!pose && !avvisoPosa) {
+        console.warn('Diagnostica: anchor presente ma senza posizione (non tracciato)');
+        avvisoPosa = true;
+      }
+      pannello.visible = pose !== undefined && pose !== null;
+      if (pose) pannello.matrix.fromArray(pose.transform.matrix);
+    }
+  }
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>

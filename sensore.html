@@ -1,0 +1,45 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <title>Sensore simulato (MQTT)</title>
+  <style>
+    body { font-family: sans-serif; padding: 20px; }
+    #log { font-family: monospace; white-space: pre; }
+  </style>
+  <script type="importmap">
+  { "imports": { "mqtt": "https://unpkg.com/mqtt@5.10.1/dist/mqtt.esm.js" } }
+  </script>
+</head>
+<body>
+<h2>Sensore simulato: Macchina 1</h2>
+<p>Pubblica una temperatura casuale ogni 2 secondi. Lascia aperta questa scheda.</p>
+<div id="stato">Connessione al broker...</div>
+<div id="log"></div>
+
+<script type="module">
+import mqtt from 'mqtt';
+
+// Devono coincidere con quelli di esperimento3.html
+const BROKER = 'wss://test.mosquitto.org:8081';
+const TOPIC  = 'unirc-diies-xr/macchina1/temperatura';
+
+const log = document.getElementById('log');
+const client = mqtt.connect(BROKER);
+
+client.on('connect', () => {
+  document.getElementById('stato').textContent = 'Connesso a ' + BROKER;
+
+  setInterval(() => {
+    const temperatura = (20 + Math.random() * 5).toFixed(1); // tra 20 e 25 °C
+    client.publish(TOPIC, temperatura);
+    log.textContent = new Date().toLocaleTimeString() + '  ' + TOPIC + ' = ' + temperatura + '\n' + log.textContent;
+  }, 2000);
+});
+
+client.on('error', (e) => {
+  document.getElementById('stato').textContent = 'Errore: ' + e.message;
+});
+</script>
+</body>
+</html>

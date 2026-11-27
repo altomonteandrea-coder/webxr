@@ -1,0 +1,336 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Esperimento 4: digital twin con comando ON/OFF</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    #info { position: absolute; top: 10px; left: 10px; color: #fff; background: #0008; padding: 8px; }
+  </style>
+  <script type="importmap">
+  {
+    "imports": {
+      "three": "https://unpkg.com/three@0.170.0/build/three.module.js",
+      "three/addons/": "https://unpkg.com/three@0.170.0/examples/jsm/",
+      "mqtt": "https://unpkg.com/mqtt@5.10.1/dist/mqtt.esm.js"
+    }
+  }
+  </script>
+</head>
+<body>
+<div id="info">MQTT: connessione in corso...</div>
+<!-- Pulsante per i test sul PC (fuori dalla sessione AR): fa come il grip del controller -->
+<button id="comando" style="position:absolute; top:60px; left:10px; padding:10px 16px; font-size:16px;">
+  Accendi / Spegni macchina
+</button>
+
+<script type="module">
+import * as THREE from 'three';
+import { ARButton } from 'three/addons/webxr/ARButton.js';
+import mqtt from 'mqtt';
+
+// --- Configurazione (uguale a macchina.html) ---
+const BROKER      = 'wss://test.mosquitto.org:8081';
+const TOPIC_TEMP  = 'unirc-diies-xr/macchina1/temperatura';
+const TOPIC_CMD   = 'unirc-diies-xr/macchina1/comando';
+const TOPIC_STATO = 'unirc-diies-xr/macchina1/stato';
+const CHIAVE      = 'uuidAnchorPannello4';
+
+// --- Stato del virtual object ---
+let statoMqtt = 'connessione...';
+let temperatura = '--';
+let statoMacchina = '?';     // 'ON', 'OFF' o '?' se non ancora noto
+let ultimoAggiornamento = '';
+
+// --- Scena di base ---
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(devicePixelRatio);
+renderer.xr.enabled = true;
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.01, 20);
+
+// --- Pannello 30x20 cm disegnato su un canvas ---
+// Canvas a doppia risoluzione per un testo più nitido nel visore;
+// con ctx.scale(2, 2) continuo a disegnare in coordinate 512x340.
+const canvas = document.createElement('canvas');
+canvas.width = 1024;
+canvas.height = 680;
+const ctx = canvas.getContext('2d');
+ctx.scale(2, 2);
+const texture = new THREE.CanvasTexture(canvas);
+texture.colorSpace = THREE.SRGBColorSpace;
+
+const storico = [];          // ultime temperature ricevute, per il mini-grafico
+let ultimoMessaggio = 0;     // istante (ms) dell'ultimo dato ricevuto
+
+// Colore della temperatura per fascia: fredda, normale, calda
+function coloreTemperatura(t) {
+  if (isNaN(t)) return '#e2e8f0';
+  if (t < 25) return '#38bdf8';
+  if (t < 32) return '#4ade80';
+  return '#fb923c';
+}
+
+function disegnaPannello() {
+  const datiVecchi = ultimoMessaggio > 0 && Date.now() - ultimoMessaggio > 10000;
+  ctx.clearRect(0, 0, 512, 340);
+
+  // Sfondo arrotondato e semitrasparente, con bordo
+  ctx.beginPath();
+  ctx.roundRect(4, 4, 504, 332, 24);
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.85)';
+  ctx.fill();
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.6)';
+  ctx.stroke();
+
+  // Intestazione: nome della macchina e pallino di connessione
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 30px sans-serif';
+  ctx.fillText('Macchina 1', 28, 52);
+  const ok = statoMqtt === 'connesso' && !datiVecchi;
+  ctx.fillStyle = ok ? '#4ade80' : '#f87171';
+  ctx.beginPath();
+  ctx.arc(484, 42, 9, 0, 2 * Math.PI);
+  ctx.fill();
+  ctx.font = '18px sans-serif';
+  ctx.fillStyle = '#94a3b8';
+  ctx.textAlign = 'right';
+  ctx.fillText(datiVecchi ? 'nessun dato da 10 s' : statoMqtt, 464, 48);
+  ctx.textAlign = 'left';
+
+  // Temperatura grande, colorata per fascia (grigia se i dati sono vecchi)
+  const t = parseFloat(temperatura);
+  ctx.fillStyle = datiVecchi ? '#64748b' : coloreTemperatura(t);
+  ctx.font = 'bold 72px sans-serif';
+  ctx.fillText(temperatura, 28, 138);
+  const larghezza = ctx.measureText(temperatura).width;
+  ctx.font = 'bold 30px sans-serif';
+  ctx.fillText('°C', 34 + larghezza, 110);
+
+  // Mini-grafico delle ultime letture (a destra della temperatura)
+  if (storico.length > 1) {
+    const min = Math.min(...storico) - 0.5, max = Math.max(...storico) + 0.5;
+    ctx.beginPath();
+    storico.forEach((v, i) => {
+      const x = 290 + (i / (storico.length - 1)) * 194;
+      const y = 140 - ((v - min) / (max - min)) * 56;
+      if (i === 0) ctx.moveTo(x, y); else ctx.lineTo(x, y);
+    });
+    ctx.lineWidth = 3;
+    ctx.strokeStyle = '#94a3b8';
+    ctx.stroke();
+  }
+
+  // Stato della macchina in una "pillola": verde accesa, rossa spenta
+  const accesa = statoMacchina === 'ON';
+  ctx.fillStyle = statoMacchina === '?' ? '#64748b' : (accesa ? '#16a34a' : '#dc2626');
+  ctx.beginPath();
+  ctx.roundRect(28, 172, 456, 60, 30);
+  ctx.fill();
+  ctx.fillStyle = '#ffffff';
+  ctx.font = 'bold 34px sans-serif';
+  ctx.textAlign = 'center';
+  const testoStato = statoMacchina === '?' ? 'STATO SCONOSCIUTO' : (accesa ? 'ACCESA' : 'SPENTA');
+  ctx.fillText(testoStato, 256, 214);
+  ctx.textAlign = 'left';
+
+  // Piè di pagina: istruzioni e ora dell'ultimo aggiornamento
+  ctx.font = '20px sans-serif';
+  ctx.fillStyle = '#94a3b8';
+  ctx.fillText('Grip (o tasto C): accendi / spegni', 28, 280);
+  ctx.fillText('Ultimo dato: ' + (ultimoAggiornamento || '--'), 28, 312);
+
+  texture.needsUpdate = true;
+  document.getElementById('info').textContent =
+    'MQTT: ' + statoMqtt + ' | ' + temperatura + ' °C | macchina: ' + testoStato;
+}
+
+// Virtual object = pannello + asta + base, mossi insieme come un gruppo
+const pannello = new THREE.Mesh(
+  new THREE.PlaneGeometry(0.3, 0.2).translate(0, 0.17, 0),
+  new THREE.MeshBasicMaterial({ map: texture, transparent: true, side: THREE.DoubleSide })
+);
+const materialeSupporto = new THREE.MeshBasicMaterial({ color: 0x334155 });
+const asta = new THREE.Mesh(
+  new THREE.CylinderGeometry(0.006, 0.006, 0.07).translate(0, 0.035, 0),
+  materialeSupporto
+);
+const base = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 0.006, 32), materialeSupporto);
+
+const vo = new THREE.Group();
+vo.add(pannello, asta, base);
+vo.matrixAutoUpdate = false;
+vo.visible = false;
+scene.add(vo);
+disegnaPannello();
+
+// Ridisegno ogni secondo, così l'avviso "nessun dato" compare anche senza messaggi
+setInterval(disegnaPannello, 1000);
+
+// --- MQTT: ricevo temperatura e stato, invio comandi ---
+const client = mqtt.connect(BROKER);
+
+client.on('connect', () => {
+  statoMqtt = 'connesso';
+  client.subscribe([TOPIC_TEMP, TOPIC_STATO]);
+  disegnaPannello();
+});
+
+client.on('message', (topic, messaggio) => {
+  if (topic === TOPIC_TEMP) {
+    temperatura = messaggio.toString();
+    const t = parseFloat(temperatura);
+    if (!isNaN(t)) {
+      storico.push(t);
+      if (storico.length > 30) storico.shift();
+    }
+  }
+  ultimoMessaggio = Date.now();
+  if (topic === TOPIC_STATO) statoMacchina = messaggio.toString();
+  ultimoAggiornamento = new Date().toLocaleTimeString();
+  disegnaPannello();
+});
+
+client.on('error', (e) => { statoMqtt = 'errore'; disegnaPannello(); console.error(e); });
+client.on('close', () => { statoMqtt = 'disconnesso'; disegnaPannello(); });
+
+// Invia il comando opposto allo stato attuale.
+// Il pannello cambia colore solo quando la macchina conferma il nuovo stato.
+function inviaComando() {
+  const comando = statoMacchina === 'ON' ? 'OFF' : 'ON';
+  client.publish(TOPIC_CMD, comando);
+  console.log('Comando inviato:', comando);
+}
+
+// --- Mirino sulle superfici reali ---
+const mirino = new THREE.Mesh(
+  new THREE.RingGeometry(0.04, 0.05, 32).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0xffffff })
+);
+mirino.matrixAutoUpdate = false;
+mirino.visible = false;
+scene.add(mirino);
+
+document.body.appendChild(ARButton.createButton(renderer, {
+  requiredFeatures: ['hit-test', 'anchors']
+}));
+
+let hitTestSource = null;
+let ultimoHit = null;
+let anchor = null;
+let daPosare = false;
+
+// Rotazione del pannello attorno all'asse verticale, scelta al momento della posa
+// in modo che il pannello guardi verso l'utente. Salvata insieme all'anchor.
+let rotazionePannello = parseFloat(localStorage.getItem(CHIAVE + '_rotazione')) || 0;
+const posizione = new THREE.Vector3();
+const posizioneUtente = new THREE.Vector3();
+const matrice = new THREE.Matrix4();
+
+// Grilletto: posa il pannello. Grip: accende/spegne la macchina.
+// Ascolto entrambi i controller (0 e 1), così funziona con la mano destra o sinistra.
+for (const i of [0, 1]) {
+  const controller = renderer.xr.getController(i);
+  controller.addEventListener('select', () => {
+    console.log('Grilletto premuto (controller ' + i + ')');
+    daPosare = true;
+  });
+  controller.addEventListener('squeeze', inviaComando);
+  scene.add(controller);
+}
+
+// Solo per i test sul PC: pulsante nella pagina e tasti
+document.getElementById('comando').addEventListener('click', inviaComando);
+addEventListener('keydown', (e) => {
+  if (e.code === 'Space') { console.log('Barra spaziatrice premuta'); daPosare = true; }
+  if (e.code === 'KeyC') inviaComando();
+});
+
+renderer.xr.addEventListener('sessionstart', async () => {
+  const session = renderer.xr.getSession();
+  const viewerSpace = await session.requestReferenceSpace('viewer');
+  hitTestSource = await session.requestHitTestSource({ space: viewerSpace });
+
+  const uuid = localStorage.getItem(CHIAVE);
+  if (uuid && session.restorePersistentAnchor) {
+    try {
+      anchor = await session.restorePersistentAnchor(uuid);
+    } catch (e) {
+      console.warn('Anchor non ripristinato', e);
+      localStorage.removeItem(CHIAVE);
+    }
+  }
+});
+
+renderer.xr.addEventListener('sessionend', () => {
+  hitTestSource = null;
+  anchor = null;
+  vo.visible = false;
+});
+
+// createAnchor va chiamato subito, dentro il frame corrente
+function posaPannello(hit, refSpace) {
+  const session = renderer.xr.getSession();
+  const vecchioAnchor = anchor;
+  const vecchioUuid = localStorage.getItem(CHIAVE);
+
+  // Giro il pannello verso l'utente: angolo tra il punto colpito e la posizione della testa
+  posizione.setFromMatrixPosition(matrice.fromArray(hit.getPose(refSpace).transform.matrix));
+  renderer.xr.getCamera().getWorldPosition(posizioneUtente);
+  rotazionePannello = Math.atan2(posizioneUtente.x - posizione.x, posizioneUtente.z - posizione.z);
+  localStorage.setItem(CHIAVE + '_rotazione', rotazionePannello);
+
+  hit.createAnchor().then(async (nuovo) => {
+    anchor = nuovo;
+    console.log('Pannello posato');
+    if (vecchioAnchor) vecchioAnchor.delete();
+    if (vecchioUuid && session.deletePersistentAnchor) {
+      try { await session.deletePersistentAnchor(vecchioUuid); } catch (e) { /* già cancellato */ }
+    }
+    if (nuovo.requestPersistentHandle) {
+      localStorage.setItem(CHIAVE, await nuovo.requestPersistentHandle());
+    }
+  }).catch(console.error);
+}
+
+renderer.setAnimationLoop((tempo, frame) => {
+  if (frame) {
+    const refSpace = renderer.xr.getReferenceSpace();
+
+    if (hitTestSource) {
+      const risultati = frame.getHitTestResults(hitTestSource);
+      ultimoHit = risultati.length > 0 ? risultati[0] : null;
+      mirino.visible = ultimoHit !== null;
+      if (ultimoHit) mirino.matrix.fromArray(ultimoHit.getPose(refSpace).transform.matrix);
+    }
+
+    if (daPosare && ultimoHit) posaPannello(ultimoHit, refSpace);
+    if (daPosare && !ultimoHit) console.log('Nessuna superficie sotto il mirino: pannello non posato');
+    daPosare = false;
+
+    if (anchor) {
+      const pose = frame.getPose(anchor.anchorSpace, refSpace);
+      vo.visible = pose !== undefined && pose !== null;
+      if (pose) {
+        // Dall'anchor prendo solo la posizione; la rotazione è quella verso l'utente
+        posizione.setFromMatrixPosition(matrice.fromArray(pose.transform.matrix));
+        vo.matrix.makeRotationY(rotazionePannello).setPosition(posizione);
+      }
+    }
+  }
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+</script>
+</body>
+</html>
