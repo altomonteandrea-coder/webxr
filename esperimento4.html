@@ -43,6 +43,12 @@ let temperatura = '--';
 let statoMacchina = '?';     // 'ON', 'OFF' o '?' se non ancora noto
 let ultimoAggiornamento = '';
 
+// --- Misura della latenza: dal comando alla conferma della macchina ---
+let comandoAtteso = null;    // 'ON' o 'OFF' in attesa di conferma
+let inizioComando = 0;       // istante dell'invio (ms)
+let ultimaLatenza = '--';
+const latenze = [];          // tutte le misure, per la media
+
 // --- Scena di base ---
 const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
 renderer.setSize(innerWidth, innerHeight);
@@ -128,14 +134,17 @@ function disegnaPannello() {
 
   // Stato della macchina in una "pillola": verde accesa, rossa spenta
   const accesa = statoMacchina === 'ON';
-  ctx.fillStyle = statoMacchina === '?' ? '#64748b' : (accesa ? '#16a34a' : '#dc2626');
+  const grigio = statoMacchina === '?' || statoMacchina === 'OFFLINE';
+  ctx.fillStyle = grigio ? '#64748b' : (accesa ? '#16a34a' : '#dc2626');
   ctx.beginPath();
   ctx.roundRect(28, 172, 456, 60, 30);
   ctx.fill();
   ctx.fillStyle = '#ffffff';
   ctx.font = 'bold 34px sans-serif';
   ctx.textAlign = 'center';
-  const testoStato = statoMacchina === '?' ? 'STATO SCONOSCIUTO' : (accesa ? 'ACCESA' : 'SPENTA');
+  const testoStato = statoMacchina === '?' ? 'STATO SCONOSCIUTO'
+    : statoMacchina === 'OFFLINE' ? 'MACCHINA OFFLINE'
+    : (accesa ? 'ACCESA' : 'SPENTA');
   ctx.fillText(testoStato, 256, 214);
   ctx.textAlign = 'left';
 
@@ -143,7 +152,7 @@ function disegnaPannello() {
   ctx.font = '20px sans-serif';
   ctx.fillStyle = '#94a3b8';
   ctx.fillText('Grip (o tasto C): accendi / spegni', 28, 280);
-  ctx.fillText('Ultimo dato: ' + (ultimoAggiornamento || '--'), 28, 312);
+  ctx.fillText('Ultimo dato: ' + (ultimoAggiornamento || '--') + '   Latenza: ' + ultimaLatenza, 28, 312);
 
   texture.needsUpdate = true;
   document.getElementById('info').textContent =
@@ -191,7 +200,18 @@ client.on('message', (topic, messaggio) => {
     }
   }
   ultimoMessaggio = Date.now();
-  if (topic === TOPIC_STATO) statoMacchina = messaggio.toString();
+  if (topic === TOPIC_STATO) {
+    statoMacchina = messaggio.toString();
+    // Se è la conferma del comando inviato, calcolo il tempo di andata e ritorno
+    if (statoMacchina === comandoAtteso) {
+      const ms = Math.round(performance.now() - inizioComando);
+      latenze.push(ms);
+      const media = Math.round(latenze.reduce((a, b) => a + b, 0) / latenze.length);
+      ultimaLatenza = ms + ' ms';
+      console.log('Latenza: ' + ms + ' ms (media ' + media + ' ms su ' + latenze.length + ' misure)');
+      comandoAtteso = null;
+    }
+  }
   ultimoAggiornamento = new Date().toLocaleTimeString();
   disegnaPannello();
 });
@@ -203,6 +223,8 @@ client.on('close', () => { statoMqtt = 'disconnesso'; disegnaPannello(); });
 // Il pannello cambia colore solo quando la macchina conferma il nuovo stato.
 function inviaComando() {
   const comando = statoMacchina === 'ON' ? 'OFF' : 'ON';
+  comandoAtteso = comando;
+  inizioComando = performance.now();
   client.publish(TOPIC_CMD, comando);
   console.log('Comando inviato:', comando);
 }
