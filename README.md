@@ -1,10 +1,46 @@
-# Esperimenti WebXR + IoT su Meta Quest
+# Realtà mista + IoT per la smart factory su Meta Quest 3
 
-Prototipi per il tirocinio e la tesi di laurea magistrale in Ingegneria Informatica (DIIES, Università Mediterranea di Reggio Calabria): visori XR, IoT e virtual object in un contesto di smart factory.
+Prototipi per il tirocinio e la tesi di laurea magistrale in Ingegneria Informatica e dei Sistemi per le Telecomunicazioni (DIIES, Università Mediterranea di Reggio Calabria): visori XR, IoT e virtual object in un contesto di smart factory.
 
-L'idea: un pannello in realtà mista, ancorato a una superficie reale, mostra i dati di una macchina ricevuti via MQTT e permette di comandarla (digital twin).
+L'idea: un pannello in realtà mista, ancorato a una macchina reale, mostra i suoi dati ricevuti via MQTT e permette di comandarla (digital twin).
 
-## File
+Il progetto ha due parti:
+
+1. **WebXR** (prima fase): prototipi nel browser del visore, provati anche con un emulatore sul PC.
+2. **Unity** (parte principale): app nativa per Meta Quest 3. Il visore riconosce un **QR code** sull'oggetto reale (ad es. `scrivania1`), chiede conferma all'utente e ancora sopra il QR il pannello della macchina corrispondente, con dati e comandi via MQTT.
+
+## Parte Unity (Meta Quest 3)
+
+Ambiente: Unity 6000.0.53f1 (Android, IL2CPP, ARM64), Meta XR Core SDK e Meta MR Utility Kit 201, MQTTnet 4.3.7, Horizon OS v210.
+
+| File | Cosa fa |
+| --- | --- |
+| `unity/QrAncoraggio.cs` | Riceve i QR riconosciuti da MRUK, aspetta che siano tracciati, chiede conferma ("Vuoi ancorare qui il pannello di Scrivania 1?"), crea il pannello con il nome e la macchina del QR e lo fissa con una spatial anchor. Pulsante X per rimuoverlo; il grilletto comanda solo il pannello puntato |
+| `unity/PannelloMqtt.cs` | Pannello del virtual object: si collega via MQTT ai topic della sua macchina, mostra temperatura e stato, invia i comandi ON/OFF e misura la latenza della conferma |
+| `unity/PosaSuSuperficie.cs` | Posa libera del pannello sulle superfici reali della stanza (tavolo, parete, pavimento) riconosciute da MRUK; nella versione con QR resta disattivato |
+| `qr/` | QR code di prova (`scrivania1`, `scrivania2`) in PDF e lo script Python che li genera |
+
+Flusso: QR inquadrato → QR agganciato → domanda (A = sì, B = no) → pannello ancorato con i dati MQTT → rimozione con la X.
+
+Il QR decide anche quale macchina mostrare: `scrivania1` → topic `unirc-diies-xr/macchina1/...`, `scrivania2` → `unirc-diies-xr/macchina2/...`. Per simulare la seconda macchina: `macchina.html?id=2`.
+
+### Configurazione necessaria (nota per riprodurlo)
+
+- MRUK: *Scene Settings → Tracker Configuration → QR Code Tracking Enabled*.
+- OVRManager: Scene Support *Required*, permesso *Scene* all'avvio, *Experimental Features Enabled*.
+- Manifest (`Assets/Plugins/Android/AndroidManifest.xml`), righe aggiunte a mano: `android.permission.INTERNET` e `<uses-feature android:name="com.oculus.experimental.enabled" android:required="true" />`. Lo strumento di Meta per il manifest toglie INTERNET.
+- Sul visore, a ogni riavvio: `adb shell setprop debug.oculus.experimentalEnabled 1`.
+- Con QR grandi (18 cm) e a 20–40 cm il QR viene agganciato in circa 1 s.
+
+Debug utile: `adb logcat | findstr /i "Fiducial QRCode [QR]"` mostra in diretta il riconoscimento dei QR e i messaggi dell'app.
+
+### Object detection con YOLO (in corso)
+
+Prova di fattibilità con il sample ufficiale di Meta [Unity-PassthroughCameraApiSamples](https://github.com/oculus-samples/Unity-PassthroughCameraApiSamples) (scena MultiObjectDetection, YOLOv9 con Unity Inference Engine) sullo stesso Quest 3: il riconoscimento funziona. Prossimo passo: integrarlo nell'app con la stessa logica del QR e misurarne le prestazioni sul visore.
+
+## Parte WebXR
+
+### File
 
 | File | Cosa fa |
 | --- | --- |
@@ -12,9 +48,9 @@ L'idea: un pannello in realtà mista, ancorato a una superficie reale, mostra i 
 | `esperimento3.html` | Pannello "Macchina 1" ancorato che mostra la temperatura ricevuta via MQTT (digital shadow) |
 | `sensore.html` | Sensore simulato per l'esperimento 3: pubblica una temperatura casuale ogni 2 secondi |
 | `esperimento4.html` | Pannello che mostra temperatura e stato della macchina e la accende/spegne (digital twin) |
-| `macchina.html` | Macchina simulata per l'esperimento 4: riceve i comandi ON/OFF e conferma il suo stato |
+| `macchina.html` | Macchina simulata (usata anche dall'app Unity): riceve i comandi ON/OFF e conferma il suo stato. Con `?id=2` simula la macchina 2 |
 
-## Tecnologie
+### Tecnologie
 
 - WebXR (sessione `immersive-ar`, hit-test, anchor) nel Meta Quest Browser
 - three.js 0.170 e mqtt.js 5, caricati da CDN: nessuna installazione
@@ -28,7 +64,7 @@ Topic MQTT:
 
 Il broker pubblico va usato solo con dati finti. Per passare a un broker locale basta cambiare la costante `BROKER` in cima ai file.
 
-## Come avviarlo
+### Come avviarlo
 
 Nella cartella dei file:
 
@@ -36,13 +72,13 @@ Nella cartella dei file:
 python -m http.server 8080
 ```
 
-### Sul PC, con l'emulatore
+#### Sul PC, con l'emulatore
 
 1. Installa in Chrome l'estensione **Immersive Web Emulator** e attivala per `localhost` dall'icona dell'estensione.
 2. Apri `http://localhost:8080/macchina.html` in una scheda e `http://localhost:8080/esperimento4.html` in un'altra; ricarica dopo aver attivato l'emulatore.
 3. START AR. Barra spaziatrice (o Q) = posa il pannello, tasto C = accendi/spegni.
 
-### Sul Meta Quest 3
+#### Sul Meta Quest 3
 
 1. Modalità sviluppatore attiva e visore collegato via USB.
 2. `adb devices` per verificare il collegamento, poi `adb reverse tcp:8080 tcp:8080`.
@@ -51,7 +87,7 @@ python -m http.server 8080
 
 La macchina simulata (`macchina.html`) può restare aperta nel Chrome del PC.
 
-## Note tecniche
+### Note tecniche
 
 - `createAnchor()` va chiamato dentro il callback del frame che ha prodotto il risultato dell'hit-test: dopo un `await` il frame non è più valido (`InvalidStateError`).
 - Il pannello cambia stato solo quando la macchina lo conferma sul topic `stato`: mostra lo stato reale, non quello richiesto.

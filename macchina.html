@@ -13,7 +13,7 @@
   </script>
 </head>
 <body>
-<h2>Macchina simulata: Macchina 1</h2>
+<h2 id="titolo">Macchina simulata: Macchina 1</h2>
 <p>Riceve i comandi ON/OFF, pubblica il suo stato e la temperatura ogni 2 secondi. Lascia aperta questa scheda.</p>
 <div id="connessione">Connessione al broker...</div>
 <div id="stato">Stato: SPENTA</div>
@@ -26,11 +26,17 @@
 <script type="module">
 import mqtt from 'mqtt';
 
-// Devono coincidere con quelli di esperimento4.html
+// Quale macchina simulare: si sceglie dall'indirizzo, es. macchina.html?id=2
+// Senza ?id è la macchina 1 (come prima).
+const ID = new URLSearchParams(location.search).get('id') || '1';
+document.getElementById('titolo').textContent = 'Macchina simulata: Macchina ' + ID;
+document.title = 'Macchina ' + ID + ' (MQTT)';
+
+// Devono coincidere con quelli del pannello (esperimento4.html / PannelloMqtt.cs)
 const BROKER      = 'wss://test.mosquitto.org:8081';
-const TOPIC_TEMP  = 'unirc-diies-xr/macchina1/temperatura';
-const TOPIC_CMD   = 'unirc-diies-xr/macchina1/comando';
-const TOPIC_STATO = 'unirc-diies-xr/macchina1/stato';
+const TOPIC_TEMP  = 'unirc-diies-xr/macchina' + ID + '/temperatura';
+const TOPIC_CMD   = 'unirc-diies-xr/macchina' + ID + '/comando';
+const TOPIC_STATO = 'unirc-diies-xr/macchina' + ID + '/stato';
 
 let accesa = false;
 
@@ -39,7 +45,11 @@ const log = (testo) => {
   el.textContent = new Date().toLocaleTimeString() + '  ' + testo + '\n' + el.textContent;
 };
 
-const client = mqtt.connect(BROKER);
+// Last Will: se questa pagina si chiude all'improvviso (scheda chiusa, rete persa),
+// il broker pubblica al posto suo lo stato OFFLINE, con retain.
+const client = mqtt.connect(BROKER, {
+  will: { topic: TOPIC_STATO, payload: 'OFFLINE', retain: true }
+});
 
 // Pubblica lo stato con "retain": chi si collega dopo lo riceve subito
 function pubblicaStato() {
