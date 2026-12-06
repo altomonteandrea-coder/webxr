@@ -1,5 +1,7 @@
 # Realtà mista + IoT per la smart factory su Meta Quest 3
 
+*English summary: mixed reality prototypes for a smart factory on Meta Quest 3. A native Unity app recognises a QR code on a real object, asks the user for confirmation and anchors a virtual panel above it (spatial anchors). The panel shows live data from the matching machine and sends on/off commands over MQTT, with the command round-trip latency measured. Earlier WebXR prototypes run in the headset browser. Next steps: on-device object detection with YOLO and anomaly detection on machine data.*
+
 Prototipi per il tirocinio e la tesi di laurea magistrale in Ingegneria Informatica e dei Sistemi per le Telecomunicazioni (DIIES, Università Mediterranea di Reggio Calabria): visori XR, IoT e virtual object in un contesto di smart factory.
 
 L'idea: un pannello in realtà mista, ancorato a una macchina reale, mostra i suoi dati ricevuti via MQTT e permette di comandarla (digital twin).
