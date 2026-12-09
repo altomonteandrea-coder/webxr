@@ -12,6 +12,9 @@
 // Versione 5 (4 dicembre): pulsante X sul pannello per rimuoverlo (puntato col controller destro + A).
 // Versione 6 (4 dicembre): ogni QR mostra la sua macchina (scrivania1 -> macchina1, scrivania2 -> macchina2).
 // Versione 7 (4 dicembre): il grilletto comanda solo il pannello puntato col raggio.
+// Versione 8 (9 dicembre): pannelli persistenti. L'app ricorda i QR confermati (PlayerPrefs):
+//   dopo un riavvio, quando rivede quel QR, ricrea il pannello da sola senza domanda.
+//   Con la X il QR viene dimenticato e la volta dopo si torna a chiedere.
 
 using System.Collections.Generic;
 using Meta.XR.MRUtilityKit;
@@ -61,8 +64,14 @@ public class QrAncoraggio : MonoBehaviour
     string contenutoDellaDomanda;
     TextMeshPro testoDomanda;
 
+    // QR confermati con "A = Sì": restano salvati nel visore anche dopo la chiusura dell'app
+    const string chiaveSalvataggio = "QrConfermati";
+    readonly HashSet<string> qrConfermati = new HashSet<string>();
+
     void Start()
     {
+        CaricaQrConfermati();
+
         // Ci "iscriviamo" all'evento di MRUK che scatta quando compare un nuovo oggetto tracciato
         MRUK.Instance.SceneSettings.TrackableAdded.AddListener(QuandoTrovaTrackable);
         Debug.Log("[QR] QrAncoraggio avviato: in ascolto dei QR");
@@ -129,6 +138,15 @@ public class QrAncoraggio : MonoBehaviour
             // Pannello già creato per questo QR: niente domanda
             if (pannelliCreati.ContainsKey(contenuto)) { inAttesa.RemoveAt(i); continue; }
 
+            // QR già confermato in passato: ricreiamo il pannello subito, senza domanda
+            if (qrConfermati.Contains(contenuto))
+            {
+                inAttesa.RemoveAt(i);
+                Debug.Log("[QR] QR già confermato, ricreo il pannello: " + contenuto);
+                CreaPannello(qr, contenuto);
+                continue;
+            }
+
             // In pausa (dopo un "No" o una rimozione): lo lasciamo in lista e riproviamo più tardi
             if (pausaFinoA.TryGetValue(contenuto, out float fine) && Time.time < fine) continue;
 
@@ -172,6 +190,8 @@ public class QrAncoraggio : MonoBehaviour
         if (OVRInput.GetDown(OVRInput.Button.One, OVRInput.Controller.RTouch))
         {
             CreaPannello(qrDellaDomanda, contenutoDellaDomanda);
+            qrConfermati.Add(contenutoDellaDomanda);   // da ora in poi niente domanda per questo QR
+            SalvaQrConfermati();
             ChiudiDomanda();
         }
         // B = No: la domanda sparisce e ricompare solo dopo una pausa, se il QR è ancora lì
@@ -304,6 +324,10 @@ public class QrAncoraggio : MonoBehaviour
         pannelliCreati.Remove(contenuto);
         Debug.Log("[QR] Pannello rimosso: " + contenuto);
 
+        // L'app "dimentica" il QR: al prossimo avvio tornerà a fare la domanda
+        qrConfermati.Remove(contenuto);
+        SalvaQrConfermati();
+
         // Il QR torna "libero": dopo la pausa, se lo guardi di nuovo, ricompare la domanda
         qrPerContenuto.TryGetValue(contenuto, out MRUKTrackable qr);
         MettiInPausa(contenuto, qr);
@@ -336,6 +360,22 @@ public class QrAncoraggio : MonoBehaviour
     {
         pausaFinoA[contenuto] = Time.time + pausaDomanda;
         if (qr != null && !inAttesa.Contains(qr)) inAttesa.Add(qr);
+    }
+
+    // Legge l'elenco salvato, es. "scrivania1,scrivania2" -> { scrivania1, scrivania2 }
+    void CaricaQrConfermati()
+    {
+        string salvato = PlayerPrefs.GetString(chiaveSalvataggio, "");
+        foreach (string contenuto in salvato.Split(','))
+            if (contenuto.Length > 0) qrConfermati.Add(contenuto);
+        Debug.Log("[QR] QR confermati in memoria: " + (salvato.Length > 0 ? salvato : "nessuno"));
+    }
+
+    // Scrive l'elenco nel visore; PlayerPrefs.Save() lo rende definitivo subito
+    void SalvaQrConfermati()
+    {
+        PlayerPrefs.SetString(chiaveSalvataggio, string.Join(",", qrConfermati));
+        PlayerPrefs.Save();
     }
 
     // Quale macchina corrisponde al QR: si usa il numero finale del testo.
