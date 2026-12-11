@@ -1,6 +1,6 @@
 # Realtà mista + IoT per la smart factory su Meta Quest 3
 
-*English summary: mixed reality prototypes for a smart factory on Meta Quest 3. A native Unity app recognises a QR code on a real object, asks the user for confirmation and anchors a virtual panel above it (spatial anchors). The panel shows live data from the matching machine and sends on/off commands over MQTT, with the command round-trip latency measured. Earlier WebXR prototypes run in the headset browser. A second app runs YOLO object detection directly on the headset. Next steps: benchmarks, edge offloading and anomaly detection on machine data.*
+*English summary: mixed reality prototypes for a smart factory on Meta Quest 3. A native Unity app recognises a QR code on a real object, asks the user for confirmation and anchors a virtual panel above it (spatial anchors). The panel shows live data from the matching machine and sends on/off commands over MQTT, with the command round-trip latency measured. Earlier WebXR prototypes run in the headset browser. A second app runs YOLO object detection directly on the headset. A benchmark shows CPU inference (72 FPS, 240 ms) outperforms GPU (27 FPS, 406 ms) on the headset. Next steps: edge offloading and anomaly detection on machine data.*
 
 Prototipi per il tirocinio e la tesi di laurea magistrale in Ingegneria Informatica e dei Sistemi per le Telecomunicazioni (DIIES, Università Mediterranea di Reggio Calabria): visori XR, IoT e virtual object in un contesto di smart factory.
 
@@ -20,7 +20,7 @@ Ambiente: Unity 6000.0.53f1 (Android, IL2CPP, ARM64), Meta XR Core SDK e Meta MR
 | `unity/QrAncoraggio.cs` | Riceve i QR riconosciuti da MRUK, aspetta che siano tracciati, chiede conferma ("Vuoi ancorare qui il pannello di Scrivania 1?"), crea il pannello con il nome e la macchina del QR e lo fissa con una spatial anchor. Pulsante X per rimuoverlo; il grilletto comanda solo il pannello puntato. Ricorda i QR confermati (persistenza) e mostra una scritta guida che dice all'utente cosa fare e cosa sta succedendo |
 | `unity/PannelloMqtt.cs` | Pannello del virtual object: si collega via MQTT ai topic della sua macchina, mostra temperatura e stato, invia i comandi ON/OFF e misura la latenza della conferma |
 | `unity/PosaSuSuperficie.cs` | Posa libera del pannello sulle superfici reali della stanza (tavolo, parete, pavimento) riconosciute da MRUK; nella versione con QR resta disattivato |
-| `unity/app-yolo/` | Menu iniziale e ritorno al menu (`SceltaModalita.cs`, `TornaAlMenu.cs`) per l'app YOLO divisa in scene |
+| `unity/app-yolo/` | Menu iniziale e ritorno al menu (`SceltaModalita.cs`, `TornaAlMenu.cs`) per l'app YOLO divisa in scene; `MisuraPrestazioni.cs` per il benchmark |
 | `qr/` | QR code di prova (`scrivania1`, `scrivania2`) in PDF e lo script Python che li genera |
 
 Flusso: scritta guida → QR inquadrato → QR agganciato → domanda (grilletto = sì, B = no) → pannello ancorato con i dati MQTT → rimozione puntando la X e premendo il grilletto. Alla riapertura dell'app i pannelli confermati ricompaiono da soli sul loro QR: la persistenza si basa sull'identità del QR (salvata in `PlayerPrefs`) e non sulla posizione.
@@ -43,7 +43,15 @@ App separata basata sul sample ufficiale di Meta [Unity-PassthroughCameraApiSamp
 
 - **Correzione al sample**: i riquadri comparivano e sparivano dopo pochi secondi. Il sample disegna i riquadri solo se esiste una spatial anchor e prova a salvarla in modo permanente; per le app non pubblicate sullo Store il salvataggio fallisce (`FailurePermissionInsufficient`) e il sample cancellava e ricreava l'ancora in ciclo. Modificato `DetectionManager.cs` per non cancellarla: l'ancora resta valida per la sessione e YOLO è stabile.
 - **Perché due app**: unendo QR e YOLO nello stesso progetto (base: sample di Meta) il riconoscimento dei QR non si attivava, mentre nel progetto QR funziona sullo stesso visore. Verificati e allineati: versioni di Core SDK e MRUK (201), sistema XR (OpenXR), target Horizon OS SDK, manifest, permessi, accesso alla telecamera e impostazioni di MRUK. Le due funzioni restano quindi due applicazioni distinte.
-- Prossimi passi: benchmark (FPS, tempo di inferenza, CPU contro GPU) e offloading edge (inferenza sul visore contro inferenza su un PC della stessa rete).
+- **Benchmark** (`MisuraPrestazioni.cs`): mostra nel visore FPS, tempo di inferenza, inferenze al secondo e oggetti riconosciuti, e scrive una misura al secondo nel log (`adb logcat`). Il tempo di inferenza è misurato in `SentisInferenceRunManager.RunInference()` del sample. Prove da circa 60 s sugli stessi oggetti (YOLOv9, IoU 0,4, Score 0,3):
+
+| Backend sul Quest 3 | FPS medio | Inferenza media | Inferenze/s |
+|---|---|---|---|
+| CPU | 71,6 | 240 ms | 3,8 |
+| GPU Compute | 27,3 | 406 ms | 2,5 |
+
+  Sul Quest 3 la CPU è la scelta migliore: con la GPU il modello contende la scheda grafica a passthrough e rendering, gli FPS crollano e l'immagine diventa sgranata.
+- Prossimo passo: offloading edge (inferenza sul visore contro inferenza su un PC della stessa rete).
 
 ## Parte WebXR
 
