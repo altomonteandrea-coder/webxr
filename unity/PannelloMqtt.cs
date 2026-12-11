@@ -157,7 +157,7 @@ public class PannelloMqtt : MonoBehaviour
                    + "<size=60%>MQTT: " + (datiVecchi ? "<color=#f87171>nessun dato da 10 s</color>" : statoMqtt)
                    + "   Latenza: " + ultimaLatenza + "\n"
                    + (esitoComando != "" ? esitoComando + "\n" : "")
-                   + "Grilletto (puntando il pannello): accendi / spegni   X: rimuovi</size>";
+                   + "Grilletto sul pannello: accendi / spegni   Grilletto sulla X: rimuovi</size>";
     }
 
     // Colore della temperatura per fascia, come nel pannello WebXR:

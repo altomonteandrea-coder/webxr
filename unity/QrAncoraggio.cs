@@ -1,8 +1,8 @@
 // Ancoraggio con QR code, con conferma dell'utente.
 // Quando il visore riconosce un QR (es. "scrivania1"), sopra il codice compare una domanda:
-//   "QR riconosciuto: scrivania1 - Vuoi ancorare il pannello qui?  A = Sì   B = No"
-// Con A il pannello viene creato sopra il QR e fissato con una spatial anchor; con B la domanda sparisce.
-// Per togliere un pannello: punta il controller destro sulla X in alto a destra del pannello e premi A.
+//   "Scrivania 1 - Ancorare qui il pannello?  Grilletto = Sì   B = No"
+// Con il grilletto il pannello viene creato sopra il QR e fissato con una spatial anchor; con B la domanda sparisce.
+// Per togliere un pannello: punta il controller destro sulla X in alto a destra del pannello e premi il grilletto.
 //
 // Richiede MRUK con "QR Code Tracking Enabled", il permesso Dati spaziali,
 // le funzioni sperimentali attive e TextMeshPro (già usato dal pannello). Funziona solo sul visore vero.
@@ -15,6 +15,13 @@
 // Versione 8 (9 dicembre): pannelli persistenti. L'app ricorda i QR confermati (PlayerPrefs):
 //   dopo un riavvio, quando rivede quel QR, ricrea il pannello da sola senza domanda.
 //   Con la X il QR viene dimenticato e la volta dopo si torna a chiedere.
+// Versione 9 (9 dicembre): convive con YOLO. Il sample di YOLO usa A e B, quindi il QR usa solo il grilletto:
+//   domanda: grilletto = Sì, B = No (B nel sample cancella solo i segnalini, è innocuo);
+//   X sul pannello: si punta col raggio e si preme il grilletto.
+//   La domanda ora ha uno sfondo scuro e un titolo, per leggerla meglio.
+// Versione 10 (9-11 dicembre): scritta di aiuto davanti all'utente ("Guarda il QR della postazione...")
+//   che dice anche cosa sta succedendo: QR visto, MRUK mancante, ecc. Serve a chi usa il visore
+//   e a noi per capire i problemi senza leggere il log.
 
 using System.Collections.Generic;
 using Meta.XR.MRUtilityKit;
@@ -28,6 +35,7 @@ public class QrAncoraggio : MonoBehaviour
     public Transform testa;              // Camera Rig > TrackingSpace > CenterEyeAnchor
     public float altezzaSopraQr = 0.15f; // il pannello compare 15 cm sopra il QR
     public Material materialeCubetto;    // facoltativo: es. MaterialeMirino (senza, il cubetto è magenta)
+    public Material materialeSfondo;     // facoltativo: es. SfondoPannello, sfondo scuro dietro la domanda
     public Transform controllerDestro;   // Camera Rig > TrackingSpace > RightHandAnchor > RightControllerAnchor
     public float pausaDomanda = 10f;     // dopo un "No" o una rimozione, secondi prima di richiedere
 
@@ -64,17 +72,17 @@ public class QrAncoraggio : MonoBehaviour
     string contenutoDellaDomanda;
     TextMeshPro testoDomanda;
 
-    // QR confermati con "A = Sì": restano salvati nel visore anche dopo la chiusura dell'app
+    // QR confermati con "Grilletto = Sì": restano salvati nel visore anche dopo la chiusura dell'app
     const string chiaveSalvataggio = "QrConfermati";
     readonly HashSet<string> qrConfermati = new HashSet<string>();
+
+    // Scritta di aiuto che segue lo sguardo dell'utente
+    TextMeshPro suggerimento;
+    string testoSuggerimento = "Guarda il QR della postazione\nper aprire il suo pannello";
 
     void Start()
     {
         CaricaQrConfermati();
-
-        // Ci "iscriviamo" all'evento di MRUK che scatta quando compare un nuovo oggetto tracciato
-        MRUK.Instance.SceneSettings.TrackableAdded.AddListener(QuandoTrovaTrackable);
-        Debug.Log("[QR] QrAncoraggio avviato: in ascolto dei QR");
 
         // Raggio dal controller, per vedere dove si punta quando si vuole premere una X
         raggio = new GameObject("RaggioController").AddComponent<LineRenderer>();
@@ -83,6 +91,57 @@ public class QrAncoraggio : MonoBehaviour
         raggio.endWidth = 0.001f;
         if (materialeCubetto != null) raggio.material = materialeCubetto;
         raggio.enabled = false;
+
+        CreaSuggerimento();
+
+        // Senza MRUK nella scena i QR non possono essere riconosciuti: lo diciamo a voce alta
+        if (MRUK.Instance == null)
+        {
+            testoSuggerimento = "<color=#FF6060>Errore: MRUK non trovato nella scena</color>";
+            Debug.LogError("[QR] MRUK non trovato nella scena");
+            return;
+        }
+
+        // Ci "iscriviamo" all'evento di MRUK che scatta quando compare un nuovo oggetto tracciato
+        MRUK.Instance.SceneSettings.TrackableAdded.AddListener(QuandoTrovaTrackable);
+        Debug.Log("[QR] QrAncoraggio avviato: in ascolto dei QR");
+    }
+
+    // Crea la scritta di aiuto (testo + sfondo scuro), come la domanda ma più piccola
+    void CreaSuggerimento()
+    {
+        GameObject oggetto = new GameObject("SuggerimentoQr");
+        suggerimento = oggetto.AddComponent<TextMeshPro>();
+        suggerimento.fontSize = 0.22f;
+        suggerimento.alignment = TextAlignmentOptions.Center;
+        suggerimento.rectTransform.sizeDelta = new Vector2(0.5f, 0.18f);
+
+        if (materialeSfondo != null)
+        {
+            GameObject sfondo = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            Destroy(sfondo.GetComponent<Collider>());
+            sfondo.GetComponent<Renderer>().material = materialeSfondo;
+            sfondo.transform.SetParent(oggetto.transform, false);
+            sfondo.transform.localPosition = new Vector3(0f, 0f, 0.005f);
+            sfondo.transform.localScale = new Vector3(0.54f, 0.2f, 1f);
+        }
+    }
+
+    // La scritta sta un metro davanti, un po' in basso, e si vede solo quando non c'è altro da fare
+    void AggiornaSuggerimento()
+    {
+        if (suggerimento == null || testa == null) return;
+
+        bool mostra = !domandaAperta && pannelliCreati.Count == 0;
+        suggerimento.gameObject.SetActive(mostra);
+        if (!mostra) return;
+
+        suggerimento.text = testoSuggerimento;
+        Vector3 avanti = testa.forward; avanti.y = 0;
+        if (avanti.sqrMagnitude < 0.0001f) avanti = Vector3.forward;
+        Vector3 posizione = testa.position + avanti.normalized * 1.0f + Vector3.down * 0.3f;
+        suggerimento.transform.position = Vector3.Lerp(suggerimento.transform.position, posizione, 0.1f);
+        suggerimento.transform.rotation = RotazioneVersoUtente(suggerimento.transform.position);
     }
 
     void QuandoTrovaTrackable(MRUKTrackable trackable)
@@ -91,6 +150,7 @@ public class QrAncoraggio : MonoBehaviour
 
         // MRUK traccia anche altri oggetti (es. tastiere): teniamo solo i QR code
         if (trackable.TrackableType != OVRAnchor.TrackableType.QRCode) return;
+        testoSuggerimento = "QR visto, un attimo...";
 
         // Cubetto di debug "figlio" del QR: segue il QR e mostra dove il visore pensa che sia
         GameObject cubetto = GameObject.CreatePrimitive(PrimitiveType.Cube);
@@ -105,9 +165,13 @@ public class QrAncoraggio : MonoBehaviour
 
     void Update()
     {
+        AggiornaSuggerimento();
+
+        if (raggio == null) return; // Start non è arrivato in fondo
+
         if (domandaAperta)
         {
-            raggio.enabled = false; // durante la domanda A serve a rispondere, non a premere la X
+            raggio.enabled = false; // durante la domanda il grilletto serve a rispondere
             GestisciDomanda();
         }
         else
@@ -166,12 +230,23 @@ public class QrAncoraggio : MonoBehaviour
         // Testo 3D creato dal codice (non serve un prefab): stesso tipo di testo del pannello
         GameObject oggetto = new GameObject("DomandaQr");
         testoDomanda = oggetto.AddComponent<TextMeshPro>();
-        testoDomanda.text = "QR riconosciuto: <b>" + NomeLeggibile(contenuto) + "</b>\n"
-                          + "Vuoi ancorare qui il pannello di " + NomeLeggibile(contenuto) + "?\n"
-                          + "<color=#7CFC00>A = Sì</color>     <color=#FF6060>B = No</color>";
+        testoDomanda.text = "<size=120%><b>" + NomeLeggibile(contenuto) + "</b></size>\n"
+                          + "Ancorare qui il pannello?\n"
+                          + "<color=#7CFC00>Grilletto = Sì</color>      <color=#FF6060>B = No</color>";
         testoDomanda.fontSize = 0.3f;                        // dimensione adatta alla scala del mondo (metri)
         testoDomanda.alignment = TextAlignmentOptions.Center;
-        testoDomanda.rectTransform.sizeDelta = new Vector2(0.6f, 0.2f); // riquadro di 60 x 20 cm
+        testoDomanda.rectTransform.sizeDelta = new Vector2(0.6f, 0.22f); // riquadro di 60 x 22 cm
+
+        // Sfondo scuro dietro il testo: un rettangolo (Quad) figlio del testo, così si muove con lui
+        if (materialeSfondo != null)
+        {
+            GameObject sfondo = GameObject.CreatePrimitive(PrimitiveType.Quad);
+            Destroy(sfondo.GetComponent<Collider>());              // non deve bloccare il raggio
+            sfondo.GetComponent<Renderer>().material = materialeSfondo;
+            sfondo.transform.SetParent(oggetto.transform, false);
+            sfondo.transform.localPosition = new Vector3(0f, 0f, 0.005f); // mezzo centimetro dietro il testo
+            sfondo.transform.localScale = new Vector3(0.66f, 0.26f, 1f);  // poco più grande del testo
+        }
 
         Debug.Log("[QR] Domanda aperta per " + contenuto);
     }
@@ -186,8 +261,8 @@ public class QrAncoraggio : MonoBehaviour
         testoDomanda.transform.position = posizione;
         testoDomanda.transform.rotation = RotazioneVersoUtente(posizione);
 
-        // A = Sì: creiamo il pannello sopra il QR
-        if (OVRInput.GetDown(OVRInput.Button.One, OVRInput.Controller.RTouch))
+        // Grilletto = Sì: creiamo il pannello sopra il QR (A è usato da YOLO)
+        if (OVRInput.GetDown(OVRInput.RawButton.RIndexTrigger))
         {
             CreaPannello(qrDellaDomanda, contenutoDellaDomanda);
             qrConfermati.Add(contenutoDellaDomanda);   // da ora in poi niente domanda per questo QR
@@ -195,7 +270,7 @@ public class QrAncoraggio : MonoBehaviour
             ChiudiDomanda();
         }
         // B = No: la domanda sparisce e ricompare solo dopo una pausa, se il QR è ancora lì
-        else if (OVRInput.GetDown(OVRInput.Button.Two, OVRInput.Controller.RTouch))
+        else if (OVRInput.GetDown(OVRInput.RawButton.B))
         {
             Debug.Log("[QR] Ancoraggio rifiutato per " + contenutoDellaDomanda);
             MettiInPausa(contenutoDellaDomanda, qrDellaDomanda);
@@ -208,7 +283,7 @@ public class QrAncoraggio : MonoBehaviour
         if (testoDomanda != null) Destroy(testoDomanda.gameObject);
         qrDellaDomanda = null;
         domandaAperta = false;
-        frameUltimaRisposta = Time.frameCount; // in questo frame il tasto A è "già usato"
+        frameUltimaRisposta = Time.frameCount; // in questo frame il tasto è "già usato"
     }
 
     void CreaPannello(MRUKTrackable qr, string contenuto)
@@ -236,7 +311,7 @@ public class QrAncoraggio : MonoBehaviour
         Debug.Log("[QR] Pannello ancorato al QR: " + contenuto + " (dati di " + MacchinaDelQr(contenuto) + ")");
     }
 
-    // Raggio dal controller destro: se colpisce una X la evidenzia, e con A rimuove quel pannello
+    // Raggio dal controller destro: se colpisce una X la evidenzia, e col grilletto rimuove quel pannello
     void ControllaPulsantiX()
     {
         // Raggio visibile solo se c'è almeno un pannello da poter rimuovere
@@ -262,16 +337,15 @@ public class QrAncoraggio : MonoBehaviour
         raggio.SetPosition(0, r.origin);
         raggio.SetPosition(1, fineRaggio);
 
-        // A mentre si punta una X: rimuoviamo quel pannello
-        if (puntato != null && OVRInput.GetDown(OVRInput.Button.One, OVRInput.Controller.RTouch))
-        {
-            frameUltimaRisposta = Time.frameCount; // questo A non deve posare altri pannelli
-            RimuoviPannello(puntato);
-        }
+        // Il grilletto che ha appena risposto alla domanda non deve fare anche un comando
+        if (Time.frameCount == frameUltimaRisposta) return;
 
-        // Grilletto: comando ON/OFF solo al pannello verso cui punta il raggio
+        // Grilletto: se si punta una X rimuove quel pannello, altrimenti comando ON/OFF al pannello puntato
         if (OVRInput.GetDown(OVRInput.RawButton.RIndexTrigger))
-            ComandaPannelloPuntato(r);
+        {
+            if (puntato != null) RimuoviPannello(puntato);
+            else ComandaPannelloPuntato(r);
+        }
     }
 
     // Sceglie il pannello più vicino alla direzione del raggio (entro 15 gradi) e gli fa inviare il comando

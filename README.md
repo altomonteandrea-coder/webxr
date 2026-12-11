@@ -1,6 +1,6 @@
 # Realtà mista + IoT per la smart factory su Meta Quest 3
 
-*English summary: mixed reality prototypes for a smart factory on Meta Quest 3. A native Unity app recognises a QR code on a real object, asks the user for confirmation and anchors a virtual panel above it (spatial anchors). The panel shows live data from the matching machine and sends on/off commands over MQTT, with the command round-trip latency measured. Earlier WebXR prototypes run in the headset browser. Next steps: on-device object detection with YOLO and anomaly detection on machine data.*
+*English summary: mixed reality prototypes for a smart factory on Meta Quest 3. A native Unity app recognises a QR code on a real object, asks the user for confirmation and anchors a virtual panel above it (spatial anchors). The panel shows live data from the matching machine and sends on/off commands over MQTT, with the command round-trip latency measured. Earlier WebXR prototypes run in the headset browser. A second app runs YOLO object detection directly on the headset. Next steps: benchmarks, edge offloading and anomaly detection on machine data.*
 
 Prototipi per il tirocinio e la tesi di laurea magistrale in Ingegneria Informatica e dei Sistemi per le Telecomunicazioni (DIIES, Università Mediterranea di Reggio Calabria): visori XR, IoT e virtual object in un contesto di smart factory.
 
@@ -17,12 +17,13 @@ Ambiente: Unity 6000.0.53f1 (Android, IL2CPP, ARM64), Meta XR Core SDK e Meta MR
 
 | File | Cosa fa |
 | --- | --- |
-| `unity/QrAncoraggio.cs` | Riceve i QR riconosciuti da MRUK, aspetta che siano tracciati, chiede conferma ("Vuoi ancorare qui il pannello di Scrivania 1?"), crea il pannello con il nome e la macchina del QR e lo fissa con una spatial anchor. Pulsante X per rimuoverlo; il grilletto comanda solo il pannello puntato |
+| `unity/QrAncoraggio.cs` | Riceve i QR riconosciuti da MRUK, aspetta che siano tracciati, chiede conferma ("Vuoi ancorare qui il pannello di Scrivania 1?"), crea il pannello con il nome e la macchina del QR e lo fissa con una spatial anchor. Pulsante X per rimuoverlo; il grilletto comanda solo il pannello puntato. Ricorda i QR confermati (persistenza) e mostra una scritta guida che dice all'utente cosa fare e cosa sta succedendo |
 | `unity/PannelloMqtt.cs` | Pannello del virtual object: si collega via MQTT ai topic della sua macchina, mostra temperatura e stato, invia i comandi ON/OFF e misura la latenza della conferma |
 | `unity/PosaSuSuperficie.cs` | Posa libera del pannello sulle superfici reali della stanza (tavolo, parete, pavimento) riconosciute da MRUK; nella versione con QR resta disattivato |
+| `unity/app-yolo/` | Menu iniziale e ritorno al menu (`SceltaModalita.cs`, `TornaAlMenu.cs`) per l'app YOLO divisa in scene |
 | `qr/` | QR code di prova (`scrivania1`, `scrivania2`) in PDF e lo script Python che li genera |
 
-Flusso: QR inquadrato → QR agganciato → domanda (A = sì, B = no) → pannello ancorato con i dati MQTT → rimozione con la X.
+Flusso: scritta guida → QR inquadrato → QR agganciato → domanda (grilletto = sì, B = no) → pannello ancorato con i dati MQTT → rimozione puntando la X e premendo il grilletto. Alla riapertura dell'app i pannelli confermati ricompaiono da soli sul loro QR: la persistenza si basa sull'identità del QR (salvata in `PlayerPrefs`) e non sulla posizione.
 
 Il QR decide anche quale macchina mostrare: `scrivania1` → topic `unirc-diies-xr/macchina1/...`, `scrivania2` → `unirc-diies-xr/macchina2/...`. Per simulare la seconda macchina: `macchina.html?id=2`.
 
@@ -36,9 +37,13 @@ Il QR decide anche quale macchina mostrare: `scrivania1` → topic `unirc-diies-
 
 Debug utile: `adb logcat | findstr /i "Fiducial QRCode [QR]"` mostra in diretta il riconoscimento dei QR e i messaggi dell'app.
 
-### Object detection con YOLO (in corso)
+### Object detection con YOLO sul visore
 
-Prova di fattibilità con il sample ufficiale di Meta [Unity-PassthroughCameraApiSamples](https://github.com/oculus-samples/Unity-PassthroughCameraApiSamples) (scena MultiObjectDetection, YOLOv9 con Unity Inference Engine) sullo stesso Quest 3: il riconoscimento funziona. Prossimo passo: integrarlo nell'app con la stessa logica del QR e misurarne le prestazioni sul visore.
+App separata basata sul sample ufficiale di Meta [Unity-PassthroughCameraApiSamples](https://github.com/oculus-samples/Unity-PassthroughCameraApiSamples) (scena MultiObjectDetection, YOLOv9 con Unity Inference Engine): il modello gira localmente sul Quest 3 e disegna i riquadri sugli oggetti riconosciuti.
+
+- **Correzione al sample**: i riquadri comparivano e sparivano dopo pochi secondi. Il sample disegna i riquadri solo se esiste una spatial anchor e prova a salvarla in modo permanente; per le app non pubblicate sullo Store il salvataggio fallisce (`FailurePermissionInsufficient`) e il sample cancellava e ricreava l'ancora in ciclo. Modificato `DetectionManager.cs` per non cancellarla: l'ancora resta valida per la sessione e YOLO è stabile.
+- **Perché due app**: unendo QR e YOLO nello stesso progetto (base: sample di Meta) il riconoscimento dei QR non si attivava, mentre nel progetto QR funziona sullo stesso visore. Verificati e allineati: versioni di Core SDK e MRUK (201), sistema XR (OpenXR), target Horizon OS SDK, manifest, permessi, accesso alla telecamera e impostazioni di MRUK. Le due funzioni restano quindi due applicazioni distinte.
+- Prossimi passi: benchmark (FPS, tempo di inferenza, CPU contro GPU) e offloading edge (inferenza sul visore contro inferenza su un PC della stessa rete).
 
 ## Parte WebXR
 
