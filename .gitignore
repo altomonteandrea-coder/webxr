@@ -3,3 +3,4 @@ platform-tools/
 *.nupkg
 *.zip
 mqttnet*/
+__pycache__/
