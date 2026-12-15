@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="utf-8">
+  <title>Macchine simulate (MQTT)</title>
+  <style>
+    body { font-family: sans-serif; padding: 20px; }
+    #macchine { display: flex; gap: 20px; flex-wrap: wrap; }
+    .macchina { border: 2px solid #ccc; border-radius: 10px; padding: 15px; width: 380px; }
+    .stato { font-size: 26px; font-weight: bold; margin: 8px 0; }
+    .temperatura { font-size: 18px; }
+    .log { font-family: monospace; font-size: 12px; white-space: pre; margin-top: 10px; height: 160px; overflow: auto; }
+    button { margin-top: 8px; padding: 8px 14px; font-size: 15px; }
+  </style>
+  <script type="importmap">
+  { "imports": { "mqtt": "https://unpkg.com/mqtt@5.10.1/dist/mqtt.esm.js" } }
+  </script>
+</head>
+<body>
+<h2>Macchine simulate</h2>
+<p>Ogni riquadro è una macchina: riceve i comandi ON/OFF dal visore, pubblica il suo stato e la temperatura ogni 2 secondi.
+   Lascia aperta questa pagina durante le prove.</p>
+<div id="connessione">Broker: ...</div>
+<div id="macchine"></div>
+
+<script type="module">
+import mqtt from 'mqtt';
+
+// --- Configurazione ---
+// Mosquitto in locale (porta WebSocket 9002, vedi mosquitto/lab.conf).
+// Per il broker pubblico di test: 'wss://test.mosquitto.org:8081'
+const BROKER = 'ws://localhost:9002';
+// Quali macchine simulare (scrivania1 -> macchina 1, scrivania2 -> macchina 2)
+const MACCHINE = ['1', '2'];
+
+document.getElementById('connessione').textContent = 'Broker: ' + BROKER;
+
+// Crea una macchina: il suo riquadro nella pagina e la sua connessione MQTT.
+// Ogni macchina ha la propria connessione, così il "Last Will" (stato OFFLINE) vale per ciascuna.
+function creaMacchina(id) {
+  // Topic: devono coincidere con quelli di PannelloMqtt.cs
+  const TOPIC_TEMP  = 'unirc-diies-xr/macchina' + id + '/temperatura';
+  const TOPIC_CMD   = 'unirc-diies-xr/macchina' + id + '/comando';
+  const TOPIC_STATO = 'unirc-diies-xr/macchina' + id + '/stato';
+  let accesa = false;
+
+  // Riquadro della macchina
+  const box = document.createElement('div');
+  box.className = 'macchina';
+  box.innerHTML =
+    '<h3>Macchina ' + id + ' <small>(QR scrivania' + id + ')</small></h3>' +
+    '<div class="conn">Connessione...</div>' +
+    '<div class="stato">SPENTA</div>' +
+    '<div class="temperatura">Temperatura: --</div>' +
+    '<button>Interruttore locale: accendi / spegni</button>' +
+    '<div class="log"></div>';
+  document.getElementById('macchine').appendChild(box);
+  const el = (classe) => box.querySelector('.' + classe);
+
+  const log = (testo) => {
+    el('log').textContent = new Date().toLocaleTimeString() + '  ' + testo + '\n' + el('log').textContent;
+  };
+
+  // Last Will: se la pagina si chiude all'improvviso, il broker pubblica OFFLINE al posto della macchina
+  const client = mqtt.connect(BROKER, {
+    will: { topic: TOPIC_STATO, payload: 'OFFLINE', retain: true }
+  });
+
+  // Pubblica lo stato con retain: chi si collega dopo lo riceve subito
+  function pubblicaStato() {
+    client.publish(TOPIC_STATO, accesa ? 'ON' : 'OFF', { retain: true });
+    el('stato').textContent = accesa ? 'ACCESA' : 'SPENTA';
+    el('stato').style.color = accesa ? 'green' : 'red';
+    box.style.borderColor = accesa ? 'green' : '#ccc';
+    log('stato pubblicato: ' + (accesa ? 'ON' : 'OFF'));
+  }
+
+  client.on('connect', () => {
+    el('conn').textContent = 'Connessa al broker';
+    client.subscribe(TOPIC_CMD);
+    pubblicaStato();
+  });
+
+  // Temperatura ogni 2 secondi: più alta quando la macchina è accesa
+  setInterval(() => {
+    if (!client.connected) return;
+    const temperatura = ((accesa ? 30 : 20) + Math.random() * 3).toFixed(1);
+    client.publish(TOPIC_TEMP, temperatura);
+    el('temperatura').textContent = 'Temperatura: ' + temperatura + ' °C';
+  }, 2000);
+
+  // Comando ricevuto dal visore: cambia stato e lo conferma
+  client.on('message', (topic, messaggio) => {
+    const comando = messaggio.toString();
+    log('comando ricevuto dal visore: ' + comando);
+    if (comando === 'ON') accesa = true;
+    if (comando === 'OFF') accesa = false;
+    pubblicaStato();
+  });
+
+  // Interruttore locale: lo stato cambia dalla macchina, il pannello nel visore deve seguirlo
+  box.querySelector('button').addEventListener('click', () => {
+    accesa = !accesa;
+    log('interruttore locale: ' + (accesa ? 'ON' : 'OFF'));
+    pubblicaStato();
+  });
+
+  client.on('error', (e) => { el('conn').textContent = 'Errore: ' + e.message; });
+  client.on('close', () => { el('conn').textContent = 'Disconnessa, riprovo...'; });
+}
+
+MACCHINE.forEach(creaMacchina);
+</script>
+</body>
+</html>

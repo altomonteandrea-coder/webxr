@@ -1,6 +1,6 @@
 # Realtà mista + IoT per la smart factory su Meta Quest 3
 
-*English summary: mixed reality prototypes for a smart factory on Meta Quest 3. A native Unity app recognises a QR code on a real object, asks the user for confirmation and anchors a virtual panel above it (spatial anchors). The panel shows live data from the matching machine and sends on/off commands over MQTT, with the command round-trip latency measured. Earlier WebXR prototypes run in the headset browser. A second app runs YOLO object detection directly on the headset. A benchmark shows CPU inference (72 FPS, 240 ms) outperforms GPU (27 FPS, 406 ms) on the headset. Next steps: edge offloading and anomaly detection on machine data.*
+*English summary: mixed reality prototypes for a smart factory on Meta Quest 3. A native Unity app recognises a QR code on a real object, asks the user for confirmation and anchors a virtual panel above it (spatial anchors). The panel shows live data from the matching machine and sends on/off commands over MQTT, with the command round-trip latency measured. Earlier WebXR prototypes run in the headset browser. A second app runs YOLO object detection directly on the headset. A benchmark shows that running the model on the CPU keeps the app at 72 FPS (about 240 ms per inference), while the GPU drops it to 27 FPS (406 ms). The whole architecture runs inside the lab: a local Mosquitto broker and a Python bridge that stores measurements, commands and temperature alarms in MongoDB. Next steps: edge offloading and anomaly detection on machine data.*
 
 Prototipi per il tirocinio e la tesi di laurea magistrale in Ingegneria Informatica e dei Sistemi per le Telecomunicazioni (DIIES, Università Mediterranea di Reggio Calabria): visori XR, IoT e virtual object in un contesto di smart factory.
 
@@ -53,6 +53,28 @@ App separata basata sul sample ufficiale di Meta [Unity-PassthroughCameraApiSamp
   Sul Quest 3 la CPU è la scelta migliore: con la GPU il modello contende la scheda grafica a passthrough e rendering, gli FPS crollano e l'immagine diventa sgranata.
 - Prossimo passo: offloading edge (inferenza sul visore contro inferenza su un PC della stessa rete).
 
+## Architettura locale: broker MQTT e storico dei dati
+
+Su indicazione del relatore tutta l'architettura gira all'interno del laboratorio, senza servizi cloud:
+
+```
+macchine.html ──► Mosquitto (PC del laboratorio, porte 1884 / 9002) ──► ponte_mongodb.py ──► MongoDB
+                          ▲
+visore (pannelli) ────────┘
+```
+
+| File | Cosa fa |
+| --- | --- |
+| `mosquitto/lab.conf` | Configurazione del broker: porta 1884 (MQTT su TCP, per visore e ponte) e 9002 (WebSocket, per il browser). Le porte standard 1883/9001 sono occupate dal servizio Mosquitto di Windows, che senza permessi di amministratore non si può fermare |
+| `macchine.html` | Macchina 1 e Macchina 2 simulate nella stessa pagina: ricevono i comandi, pubblicano stato e temperatura, hanno un interruttore locale |
+| `ponte/ponte_mongodb.py` | Script ponte: si iscrive ai topic di tutte le macchine e salva in MongoDB le misure (time-series collection `misure`) e gli eventi (`eventi`: cambi di stato, comandi, inizio e fine degli allarmi sopra 32 °C, con durata e temperatura massima) |
+| `avvia_tutto.bat` | Avvia con un doppio clic Mosquitto, MongoDB, il ponte e le macchine simulate |
+
+Requisiti sul PC: Mosquitto, MongoDB Community Server (avviato a mano con `mongod --dbpath`, senza servizio) e MongoDB Compass per consultare i dati, Python con `pip install --user paho-mqtt pymongo`.
+Nell'app QR, sull'oggetto **Posa**, i campi **Broker Mqtt** e **Porta Mqtt** vanno impostati con l'indirizzo IPv4 del PC e la porta 1884. Visore e PC devono essere sulla stessa rete.
+
+Nel pannello del visore (`PannelloMqtt.cs` v3): riconnessione automatica al broker, latenza comando → conferma (ultima, media, min, max, scritta anche nel log come `[Latenza] macchina;broker;ms`), allarme sopra soglia, timeout del comando, vibrazione alla conferma, sfondo che si adatta al testo. La X per rimuovere un pannello si punta col raggio e si preme con **A**.
+
 ## Parte WebXR
 
 ### File
@@ -63,7 +85,7 @@ App separata basata sul sample ufficiale di Meta [Unity-PassthroughCameraApiSamp
 | `esperimento3.html` | Pannello "Macchina 1" ancorato che mostra la temperatura ricevuta via MQTT (digital shadow) |
 | `sensore.html` | Sensore simulato per l'esperimento 3: pubblica una temperatura casuale ogni 2 secondi |
 | `esperimento4.html` | Pannello che mostra temperatura e stato della macchina e la accende/spegne (digital twin) |
-| `macchina.html` | Macchina simulata (usata anche dall'app Unity): riceve i comandi ON/OFF e conferma il suo stato. Con `?id=2` simula la macchina 2 |
+| `macchina.html` | Macchina simulata (versione precedente, una per scheda, sul broker pubblico): riceve i comandi ON/OFF e conferma il suo stato. Con `?id=2` simula la macchina 2. Ora si usa `macchine.html` |
 
 ### Tecnologie
 

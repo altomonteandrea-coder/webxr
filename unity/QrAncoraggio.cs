@@ -22,6 +22,14 @@
 // Versione 10 (9-11 dicembre): scritta di aiuto davanti all'utente ("Guarda il QR della postazione...")
 //   che dice anche cosa sta succedendo: QR visto, MRUK mancante, ecc. Serve a chi usa il visore
 //   e a noi per capire i problemi senza leggere il log.
+// Versione 11 (15 dicembre): broker MQTT impostato qui, in un solo punto (campi "Broker Mqtt" e
+//   "Porta Mqtt"), e passato a ogni pannello creato. Per usare il broker del laboratorio basta
+//   scrivere qui il suo indirizzo IP, senza toccare il prefab del pannello.
+// Versione 12 (15 dicembre): ora che QR e YOLO sono due app separate, la X si preme di nuovo con A
+//   (punta la X col raggio e premi A). Il grilletto resta per accendere/spegnere la macchina del
+//   pannello puntato; se si punta una X il grilletto non fa niente, per non comandare per sbaglio.
+// Versione 13 (15 dicembre): passa al pannello anche il testo del QR e la sua X, così il pannello
+//   (PannelloMqtt v3) può mostrare il QR e tenere la X nell'angolo dello sfondo, che ora si adatta al testo.
 
 using System.Collections.Generic;
 using Meta.XR.MRUtilityKit;
@@ -39,6 +47,11 @@ public class QrAncoraggio : MonoBehaviour
     public Transform controllerDestro;   // Camera Rig > TrackingSpace > RightHandAnchor > RightControllerAnchor
     public float pausaDomanda = 10f;     // dopo un "No" o una rimozione, secondi prima di richiedere
 
+    // Broker MQTT usato da tutti i pannelli: "test.mosquitto.org" (pubblico, solo dati finti)
+    // oppure l'indirizzo IP del PC del laboratorio su cui gira Mosquitto (es. "192.168.1.25")
+    public string brokerMqtt = "test.mosquitto.org";
+    public int portaMqtt = 1883;
+
     // Posizione della X rispetto al centro del pannello, in metri (destra, alto).
     // Se la X non cade nell'angolo del tuo pannello, regola questi due valori dall'Inspector.
     public float xVersoDestra = 0.22f;
@@ -46,8 +59,10 @@ public class QrAncoraggio : MonoBehaviour
 
     // Letto da PosaSuSuperficie: mentre c'è una domanda aperta (o appena chiusa), il tasto A
     // serve a rispondere e non deve posare un pannello sulla superficie.
-    public static bool Occupato => domandaAperta || Time.frameCount == frameUltimaRisposta;
+    // Ora vale anche quando il raggio punta una X: in quel caso A serve a rimuovere il pannello.
+    public static bool Occupato => domandaAperta || Time.frameCount == frameUltimaRisposta || puntaUnaX;
     static bool domandaAperta = false;
+    static bool puntaUnaX = false;
     static int frameUltimaRisposta = -1;
 
     // Contenuto del QR -> pannello già creato (evita doppioni se lo stesso QR viene rivisto)
@@ -104,7 +119,7 @@ public class QrAncoraggio : MonoBehaviour
 
         // Ci "iscriviamo" all'evento di MRUK che scatta quando compare un nuovo oggetto tracciato
         MRUK.Instance.SceneSettings.TrackableAdded.AddListener(QuandoTrovaTrackable);
-        Debug.Log("[QR] QrAncoraggio avviato: in ascolto dei QR");
+        Debug.Log("[QR] QrAncoraggio avviato: in ascolto dei QR (broker MQTT: " + brokerMqtt + ":" + portaMqtt + ")");
     }
 
     // Crea la scritta di aiuto (testo + sfondo scuro), come la domanda ma più piccola
@@ -301,22 +316,26 @@ public class QrAncoraggio : MonoBehaviour
             dati.nome = NomeLeggibile(contenuto);
             dati.idMacchina = MacchinaDelQr(contenuto); // il pannello mostra i dati della sua macchina
             dati.grillettoDiretto = false;              // il grilletto lo gestiamo qui: solo il pannello puntato
+            dati.broker = brokerMqtt;                   // tutti i pannelli usano lo stesso broker
+            dati.porta = portaMqtt;
+            dati.qrOrigine = contenuto;                 // mostrato sotto il titolo
         }
 
         // L'ancora fissa il pannello al mondo reale in quel punto
         pannello.AddComponent<OVRSpatialAnchor>();
         pannelliCreati[contenuto] = pannello;
-        AggiungiPulsanteX(pannello, contenuto);
+        Transform x = AggiungiPulsanteX(pannello, contenuto);
+        if (dati != null) dati.pulsanteX = x;           // il pannello la sposta nell'angolo del suo sfondo
 
         Debug.Log("[QR] Pannello ancorato al QR: " + contenuto + " (dati di " + MacchinaDelQr(contenuto) + ")");
     }
 
-    // Raggio dal controller destro: se colpisce una X la evidenzia, e col grilletto rimuove quel pannello
+    // Raggio dal controller destro: se colpisce una X la evidenzia, e con A rimuove quel pannello
     void ControllaPulsantiX()
     {
         // Raggio visibile solo se c'è almeno un pannello da poter rimuovere
         raggio.enabled = pannelliCreati.Count > 0 && controllerDestro != null;
-        if (!raggio.enabled) { Evidenzia(null); return; }
+        if (!raggio.enabled) { Evidenzia(null); puntaUnaX = false; return; }
 
         Ray r = new Ray(controllerDestro.position, controllerDestro.forward);
         string puntato = null;
@@ -334,17 +353,23 @@ public class QrAncoraggio : MonoBehaviour
             Evidenzia(null);
         }
 
+        puntaUnaX = puntato != null;   // letto da PosaSuSuperficie, che usa anch'esso il tasto A
         raggio.SetPosition(0, r.origin);
         raggio.SetPosition(1, fineRaggio);
 
         // Il grilletto che ha appena risposto alla domanda non deve fare anche un comando
         if (Time.frameCount == frameUltimaRisposta) return;
 
-        // Grilletto: se si punta una X rimuove quel pannello, altrimenti comando ON/OFF al pannello puntato
-        if (OVRInput.GetDown(OVRInput.RawButton.RIndexTrigger))
+        // A sulla X: rimuove quel pannello
+        if (puntato != null && OVRInput.GetDown(OVRInput.RawButton.A))
         {
-            if (puntato != null) RimuoviPannello(puntato);
-            else ComandaPannelloPuntato(r);
+            Debug.Log("[QR] A sulla X di " + puntato);
+            RimuoviPannello(puntato);
+        }
+        // Grilletto lontano dalle X: comando ON/OFF al pannello puntato
+        else if (puntato == null && OVRInput.GetDown(OVRInput.RawButton.RIndexTrigger))
+        {
+            ComandaPannelloPuntato(r);
         }
     }
 
@@ -408,7 +433,7 @@ public class QrAncoraggio : MonoBehaviour
     }
 
     // Crea la X in alto a destra del pannello, con un piccolo collider per poterla colpire col raggio
-    void AggiungiPulsanteX(GameObject pannello, string contenuto)
+    Transform AggiungiPulsanteX(GameObject pannello, string contenuto)
     {
         Transform t = pannello.transform;
         GameObject oggetto = new GameObject("PulsanteX");
@@ -427,6 +452,7 @@ public class QrAncoraggio : MonoBehaviour
         BoxCollider area = oggetto.AddComponent<BoxCollider>();
         area.size = new Vector3(0.06f, 0.06f, 0.01f);
         pulsantiX[area] = contenuto;
+        return oggetto.transform;
     }
 
     // Rimette il QR tra quelli da chiedere, ma solo dopo "pausaDomanda" secondi
