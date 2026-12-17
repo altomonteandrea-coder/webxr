@@ -1,6 +1,6 @@
 # Realtà mista + IoT per la smart factory su Meta Quest 3
 
-*English summary: mixed reality prototypes for a smart factory on Meta Quest 3. A native Unity app recognises a QR code on a real object, asks the user for confirmation and anchors a virtual panel above it (spatial anchors). The panel shows live data from the matching machine and sends on/off commands over MQTT, with the command round-trip latency measured. Earlier WebXR prototypes run in the headset browser. A second app runs YOLO object detection directly on the headset. A benchmark shows that running the model on the CPU keeps the app at 72 FPS (about 240 ms per inference), while the GPU drops it to 27 FPS (406 ms). The whole architecture runs inside the lab: a local Mosquitto broker and a Python bridge that stores measurements, commands and temperature alarms in MongoDB. Next steps: edge offloading and anomaly detection on machine data.*
+*English summary: mixed reality prototypes for a smart factory on Meta Quest 3. A native Unity app recognises a QR code on a real object, asks the user for confirmation and anchors a virtual panel above it (spatial anchors). The panel shows live data from the matching machine and sends on/off commands over MQTT, with the command round-trip latency measured. Earlier WebXR prototypes run in the headset browser. A second app runs YOLO object detection directly on the headset. A benchmark shows that running the model on the CPU keeps the app at 72 FPS (about 240 ms per inference), while the GPU drops it to 27 FPS (406 ms). With edge offloading, each frame is sent as a JPEG to a YOLO server on a lab PC over the local Wi-Fi: inference time drops from about 222 ms to 137 ms (−38%) and detections per second rise from 4.2 to 6.8, with the app still around 70 FPS. The whole architecture runs inside the lab: a local Mosquitto broker and a Python bridge that stores measurements, commands and temperature alarms in MongoDB. Next steps: YOLO detections over MQTT and anomaly detection on machine data.*
 
 Prototipi per il tirocinio e la tesi di laurea magistrale in Ingegneria Informatica e dei Sistemi per le Telecomunicazioni (DIIES, Università Mediterranea di Reggio Calabria): visori XR, IoT e virtual object in un contesto di smart factory.
 
@@ -20,7 +20,8 @@ Ambiente: Unity 6000.0.53f1 (Android, IL2CPP, ARM64), Meta XR Core SDK e Meta MR
 | `unity/QrAncoraggio.cs` | Riceve i QR riconosciuti da MRUK, aspetta che siano tracciati, chiede conferma ("Vuoi ancorare qui il pannello di Scrivania 1?"), crea il pannello con il nome e la macchina del QR e lo fissa con una spatial anchor. Pulsante X per rimuoverlo; il grilletto comanda solo il pannello puntato. Ricorda i QR confermati (persistenza) e mostra una scritta guida che dice all'utente cosa fare e cosa sta succedendo |
 | `unity/PannelloMqtt.cs` | Pannello del virtual object: si collega via MQTT ai topic della sua macchina, mostra temperatura e stato, invia i comandi ON/OFF e misura la latenza della conferma |
 | `unity/PosaSuSuperficie.cs` | Posa libera del pannello sulle superfici reali della stanza (tavolo, parete, pavimento) riconosciute da MRUK; nella versione con QR resta disattivato |
-| `unity/app-yolo/` | Menu iniziale e ritorno al menu (`SceltaModalita.cs`, `TornaAlMenu.cs`) per l'app YOLO divisa in scene; `MisuraPrestazioni.cs` per il benchmark |
+| `unity/app-yolo/` | App YOLO: menu iniziale (`SceltaModalita.cs`, `TornaAlMenu.cs`), benchmark (`MisuraPrestazioni.cs`), offloading edge (`OffloadingEdge.cs`) e `SentisInferenceRunManager.cs` del sample con le modifiche per benchmark e offloading |
+| `edge/server_yolo.py` | Server YOLO sul PC del laboratorio per l'offloading edge |
 | `qr/` | QR code di prova (`scrivania1`, `scrivania2`) in PDF e lo script Python che li genera |
 
 Flusso: scritta guida → QR inquadrato → QR agganciato → domanda (grilletto = sì, B = no) → pannello ancorato con i dati MQTT → rimozione puntando la X e premendo il grilletto. Alla riapertura dell'app i pannelli confermati ricompaiono da soli sul loro QR: la persistenza si basa sull'identità del QR (salvata in `PlayerPrefs`) e non sulla posizione.
@@ -51,7 +52,31 @@ App separata basata sul sample ufficiale di Meta [Unity-PassthroughCameraApiSamp
 | GPU Compute | 27,3 | 406 ms | 2,5 |
 
   Sul Quest 3 la CPU è la scelta migliore: con la GPU il modello contende la scheda grafica a passthrough e rendering, gli FPS crollano e l'immagine diventa sgranata.
-- Prossimo passo: offloading edge (inferenza sul visore contro inferenza su un PC della stessa rete).
+
+### Offloading edge di YOLO
+
+Oltre a eseguire YOLO sul visore, l'app può inviare ogni fotogramma a un server sul PC del laboratorio (stessa rete Wi-Fi) e ricevere indietro i riquadri.
+
+| File | Cosa fa |
+| --- | --- |
+| `edge/server_yolo.py` | Server Python (Ultralytics YOLOv8n, porta 8085): riceve un JPEG con una richiesta HTTP POST su `/rileva` e risponde con un JSON con i riquadri (coordinate normalizzate 0–1, numero e nome della classe COCO, confidenza) e i tempi di elaborazione. All'avvio esegue un'inferenza a vuoto, perché la prima è molto più lenta (circa 2 s contro 75 ms). Salva l'ultimo fotogramma ricevuto per controllarlo |
+| `unity/app-yolo/OffloadingEdge.cs` | Ridimensiona il fotogramma della telecamera a 640×640, lo comprime in JPEG (qualità 75), lo invia al server e converte i riquadri nel formato del sample, che li disegna come prima. Se il server non risponde entro 500 ms, quel fotogramma viene elaborato sul visore (fallback). Con la casella **Attivo** nell'Inspector si passa da offloading a visore. Nel log scrive `[Edge] totale;codifica;rete;server;inferenza;byte;oggetti` |
+| `unity/app-yolo/SentisInferenceRunManager.cs` | Script del sample con le modifiche della tesi: cronometro per il benchmark e blocco che prova prima il server |
+| `unity/app-yolo/MisuraPrestazioni.cs` (v4) | La misura parte dalla prima inferenza e ogni riga indica la modalità (`edge` o `visore`); la riga FINALE riporta la percentuale di inferenze fatte sul server |
+
+Avvio del server sul PC: `pip install --user ultralytics`, poi `python server_yolo.py`. In Unity: *Player Settings → Allow downloads over HTTP = Always allowed* (altrimenti Android blocca le richieste `http://`).
+
+**Primo confronto** (prove da 60 s):
+
+| | Offloading edge | YOLO sul visore (CPU) |
+|---|---|---|
+| FPS dell'app | 69,7 | 71,6 |
+| Tempo per inferenza | 137,1 ms | 221,9 ms |
+| Inferenze al secondo | 6,84 | 4,23 |
+
+Con l'offloading ogni inferenza richiede il 38% di tempo in meno e il ritmo di riconoscimento sale del 62%, mentre la fluidità dell'app resta quasi invariata. Per ogni fotogramma: codifica JPEG circa 12 ms, rete andata e ritorno circa 5–25 ms, server circa 90 ms, JPEG da 30–50 KB.
+
+Limiti di questa prima prova: i modelli sono diversi (YOLOv9 del sample sul visore, YOLOv8n sul server) e le due prove non sono state fatte sulla stessa scena; vanno ripetute nella stessa posizione. Prossime prove: qualità JPEG 50, 75 e 90.
 
 ## Architettura locale: broker MQTT e storico dei dati
 
