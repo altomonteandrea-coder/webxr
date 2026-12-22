@@ -8,6 +8,12 @@ Si iscrive ai topic delle macchine sul broker MQTT e salva tutto in MongoDB:
   - collezione "rilevamenti": cosa vede YOLO nell'app del visore (22 dicembre), un documento
     al secondo con postazione, modalità (visore/edge), numero di oggetti e classi con confidenza.
 
+Regola "area occupata troppo a lungo" (23 dicembre): dai rilevamenti di YOLO il ponte capisce
+quando c'è una persona nella postazione e scrive in "eventi" inizio_occupazione,
+occupazione_lunga (superata la soglia di durata) e fine_occupazione (con la durata).
+YOLO a volte "perde" la persona per un secondo o due anche se è ancora lì: per questo l'area
+diventa libera solo dopo TOLLERANZA_S secondi di fila senza persone.
+
 L'allarme si controlla qui (e non solo nel visore) perché lo script è sempre acceso:
 registra gli allarmi anche quando nessuno indossa il visore.
 
@@ -27,6 +33,9 @@ PORTA = 1884                              # porta di mosquitto/lab.conf (la 1883
 MONGO_URI = "mongodb://localhost:27017"   # MongoDB installato in locale
 NOME_DB = "smart_factory"
 SOGLIA_ALLARME = 32.0                     # gradi: stessa soglia del pannello nel visore
+CLASSE_PERSONA = "person"                 # nome della classe nel modello YOLO (dataset COCO)
+TOLLERANZA_S = 5                          # secondi senza persone prima di dire "area libera"
+SOGLIA_OCCUPAZIONE_S = 60                 # oltre questa durata l'occupazione è "troppo lunga" (per le prove; in reparto qualche minuto)
 
 # Topic: il "+" vale per qualsiasi macchina (macchina1, macchina2, ...)
 TOPIC = [
@@ -53,6 +62,7 @@ rilevamenti = db["rilevamenti"]
 # Ultimo stato noto e allarme in corso, per ogni macchina
 ultimo_stato = {}      # es. {"macchina1": "ON"}
 allarme_in_corso = {}  # es. {"macchina1": {"inizio": datetime, "massima": 33.1}}
+occupazione = {}       # es. {"scrivania1": {"inizio": datetime, "ultimo_visto": datetime, "lunga": False}}
 
 
 def adesso():
@@ -117,6 +127,34 @@ def gestisci_rilevamento(postazione, testo):
     rilevamenti.insert_one(documento)
     classi = ", ".join(o.get("classe", "?") for o in documento["oggetti"]) or "nessun oggetto"
     print(f"[rilevamenti] {postazione} ({documento['modalita']}): {classi}")
+    controlla_occupazione(postazione, documento["oggetti"], documento["ora"])
+
+
+def controlla_occupazione(postazione, oggetti, ora):
+    """Regola "area occupata troppo a lungo". Nel campo "macchina" di "eventi" va la postazione."""
+    persona = any(o.get("classe") == CLASSE_PERSONA for o in oggetti)
+    stato = occupazione.get(postazione)
+
+    if persona:
+        if stato is None:
+            # Prima persona vista: inizia l'occupazione
+            occupazione[postazione] = {"inizio": ora, "ultimo_visto": ora, "lunga": False}
+            salva_evento(postazione, "inizio_occupazione")
+            return
+        stato["ultimo_visto"] = ora
+        durata = (ora - stato["inizio"]).total_seconds()
+        if durata >= SOGLIA_OCCUPAZIONE_S and not stato["lunga"]:
+            # Superata la soglia: l'evento si scrive una sola volta per occupazione
+            stato["lunga"] = True
+            salva_evento(postazione, "occupazione_lunga", durata_s=round(durata, 1),
+                         soglia_s=SOGLIA_OCCUPAZIONE_S)
+    elif stato is not None:
+        # Nessuna persona: l'area è libera solo se è così da almeno TOLLERANZA_S secondi
+        if (ora - stato["ultimo_visto"]).total_seconds() >= TOLLERANZA_S:
+            durata = (stato["ultimo_visto"] - stato["inizio"]).total_seconds()
+            salva_evento(postazione, "fine_occupazione", durata_s=round(durata, 1),
+                         lunga=stato["lunga"])
+            del occupazione[postazione]
 
 
 # --- Funzioni chiamate da MQTT ---
