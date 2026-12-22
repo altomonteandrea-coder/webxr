@@ -38,6 +38,8 @@ namespace PassthroughCameraSamples.MultiObjectDetection
         private Worker m_engine;
         private Vector2Int m_inputSize;
         private readonly List<(int classId, Vector4 boundingBox)> m_detections = new List<(int classId, Vector4 boundingBox)>();
+        // Modifica tesi (YOLO su MQTT): confidenza di ogni rilevamento, nello stesso ordine di m_detections
+        private readonly List<float> m_confidenze = new List<float>();
 
         private void Awake()
         {
@@ -120,6 +122,8 @@ namespace PassthroughCameraSamples.MultiObjectDetection
                 {
                     // Il pannello del benchmark mostra il tempo totale dell'offloading (codifica + rete + server)
                     MisuraPrestazioni.RegistraInferenza(m_offloading.MsTotale, m_detections.Count, true);
+                    // Modifica tesi (YOLO su MQTT): con l'offloading la confidenza non viene passata
+                    PubblicaRilevamenti.Registra(m_detections, null, true);
 
                     if (!m_cameraAccess.IsPlaying || m_detectionManager.m_spatialAnchor == null || !m_detectionManager.m_spatialAnchor.IsTracked)
                     {
@@ -152,6 +156,10 @@ namespace PassthroughCameraSamples.MultiObjectDetection
             {
                 // Modifica tesi (benchmark): inferenza completata senza oggetti trovati
                 MisuraPrestazioni.RegistraInferenza((float)cronometro.Elapsed.TotalMilliseconds, 0);
+                // Modifica tesi (YOLO su MQTT): anche "nessun oggetto" è un'informazione da pubblicare
+                m_detections.Clear();
+                m_confidenze.Clear();
+                PubblicaRilevamenti.Registra(m_detections, m_confidenze, false);
                 yield break;
             }
 
@@ -179,10 +187,12 @@ namespace PassthroughCameraSamples.MultiObjectDetection
                 yield break;
             }
 
-            NonMaxSuppression(m_detections, boxes, classIDs, scores, m_iouThreshold, m_scoreThreshold);
+            NonMaxSuppression(m_detections, m_confidenze, boxes, classIDs, scores, m_iouThreshold, m_scoreThreshold);
 
             // Modifica tesi (benchmark): tempo dell'inferenza e numero di oggetti riconosciuti
             MisuraPrestazioni.RegistraInferenza((float)cronometro.Elapsed.TotalMilliseconds, m_detections.Count);
+            // Modifica tesi (YOLO su MQTT): risultato pubblicato sul broker (una volta al secondo)
+            PubblicaRilevamenti.Registra(m_detections, m_confidenze, false);
 
             // Checking if spatial anchor is tracked ensures bounding boxes are placed at correct world space positIons.
             if (!m_cameraAccess.IsPlaying || m_detectionManager.m_spatialAnchor == null || !m_detectionManager.m_spatialAnchor.IsTracked)
@@ -194,9 +204,10 @@ namespace PassthroughCameraSamples.MultiObjectDetection
             m_uiInference.DrawUIBoxes(m_detections, m_inputSize, cachedCameraPose);
         }
 
-        private static void NonMaxSuppression(List<(int classId, Vector4 boundingBox)> outDetections, Tensor<float> boxes, Tensor<int> classIDs, Tensor<float> scores, float iouThreshold, float scoreThreshold)
+        private static void NonMaxSuppression(List<(int classId, Vector4 boundingBox)> outDetections, List<float> outConfidenze, Tensor<float> boxes, Tensor<int> classIDs, Tensor<float> scores, float iouThreshold, float scoreThreshold)
         {
             outDetections.Clear();
+            outConfidenze.Clear();   // Modifica tesi (YOLO su MQTT)
 
             // Filter by score threshold first
             List<int> filteredIndices = new List<int>();
@@ -228,6 +239,7 @@ namespace PassthroughCameraSamples.MultiObjectDetection
 
                 // Add this detection to results
                 outDetections.Add((classIDs[idx], GetBox(idx)));
+                outConfidenze.Add(scoresArray[idx]);   // Modifica tesi (YOLO su MQTT)
 
                 // Suppress overlapping boxes regardless of class
                 for (int j = i + 1; j < filteredIndices.Count; j++)

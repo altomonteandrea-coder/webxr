@@ -4,7 +4,9 @@ Script ponte MQTT -> MongoDB (storico della smart factory).
 Si iscrive ai topic delle macchine sul broker MQTT e salva tutto in MongoDB:
   - collezione "misure": ogni temperatura, con macchina e ora (time-series collection);
   - collezione "eventi": cambi di stato (ON/OFF/OFFLINE), comandi dal visore,
-    inizio e fine degli allarmi di temperatura.
+    inizio e fine degli allarmi di temperatura;
+  - collezione "rilevamenti": cosa vede YOLO nell'app del visore (22 dicembre), un documento
+    al secondo con postazione, modalità (visore/edge), numero di oggetti e classi con confidenza.
 
 L'allarme si controlla qui (e non solo nel visore) perché lo script è sempre acceso:
 registra gli allarmi anche quando nessuno indossa il visore.
@@ -13,6 +15,7 @@ Requisiti:  pip install paho-mqtt pymongo
 Avvio:      python ponte_mongodb.py      (si ferma con Ctrl+C)
 """
 
+import json
 from datetime import datetime, timezone
 
 import paho.mqtt.client as mqtt
@@ -30,6 +33,7 @@ TOPIC = [
     "unirc-diies-xr/+/temperatura",
     "unirc-diies-xr/+/stato",
     "unirc-diies-xr/+/comando",
+    "unirc-diies-xr/rilevamenti/+",       # YOLO: un topic per postazione (scrivania1, ...)
 ]
 
 # --- Collegamento a MongoDB ---
@@ -44,6 +48,7 @@ if "misure" not in db.list_collection_names():
     )
 misure = db["misure"]
 eventi = db["eventi"]
+rilevamenti = db["rilevamenti"]
 
 # Ultimo stato noto e allarme in corso, per ogni macchina
 ultimo_stato = {}      # es. {"macchina1": "ON"}
@@ -94,6 +99,26 @@ def gestisci_comando(macchina, comando):
     salva_evento(macchina, "comando", comando=comando)
 
 
+def gestisci_rilevamento(postazione, testo):
+    """Salva il messaggio JSON pubblicato dall'app YOLO."""
+    try:
+        dati = json.loads(testo)
+    except ValueError:
+        print(f"[rilevamenti] messaggio non valido da {postazione}")
+        return
+    documento = {
+        "ora": adesso(),                          # ora di arrivo, misurata qui come per le misure
+        "ora_visore": dati.get("ora"),            # ora scritta dal visore
+        "postazione": postazione,
+        "modalita": dati.get("modalita"),         # "visore" oppure "edge"
+        "numero": dati.get("numero", 0),
+        "oggetti": dati.get("oggetti", []),       # es. [{"classe": "person", "confidenza": 0.87}]
+    }
+    rilevamenti.insert_one(documento)
+    classi = ", ".join(o.get("classe", "?") for o in documento["oggetti"]) or "nessun oggetto"
+    print(f"[rilevamenti] {postazione} ({documento['modalita']}): {classi}")
+
+
 # --- Funzioni chiamate da MQTT ---
 def quando_connesso(client, userdata, flags, codice, proprieta):
     print(f"Connesso al broker {BROKER}:{PORTA} (codice {codice})")
@@ -109,6 +134,11 @@ def quando_arriva_messaggio(client, userdata, messaggio):
         return
     _, macchina, tipo = parti
     testo = messaggio.payload.decode("utf-8", errors="ignore")
+
+    # Rilevamenti di YOLO: il topic è "unirc-diies-xr/rilevamenti/<postazione>"
+    if macchina == "rilevamenti":
+        gestisci_rilevamento(tipo, testo)
+        return
 
     if tipo == "temperatura":
         gestisci_temperatura(macchina, testo)
