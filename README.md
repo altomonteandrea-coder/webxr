@@ -78,6 +78,24 @@ Con l'offloading ogni inferenza richiede il 38% di tempo in meno e il ritmo di r
 
 Limiti di questa prima prova: i modelli sono diversi (YOLOv9 del sample sul visore, YOLOv8n sul server) e le due prove non sono state fatte sulla stessa scena; vanno ripetute nella stessa posizione. Prossime prove: qualità JPEG 50, 75 e 90.
 
+**Server su GPU.** Sul PC del laboratorio (NVIDIA RTX 5090) il server gira in un ambiente Python separato (`edge/venv`, PyTorch con CUDA): l'inferenza scende da circa 72 ms (CPU) a circa 7 ms. Opzioni di avvio: `python server_yolo.py cpu` forza il processore, `python server_yolo.py 150` aggiunge 150 ms di rete simulata (per provare la strategia adattiva dell'offloading). Soglia di confidenza del server 0,5: con 0,3 comparivano falsi positivi (microonde, forno, frigorifero).
+
+### Rilevamenti di YOLO su MQTT e regola "area occupata"
+
+Quello che YOLO vede finisce nello stesso broker e nello stesso database dei pannelli dell'app QR, collegato dall'ID della postazione (lo stesso del QR, es. `scrivania1`):
+
+```
+visore (YOLO, sul visore o sul server edge) ──► Mosquitto ──► ponte_mongodb.py ──► MongoDB: rilevamenti, eventi
+```
+
+| File | Cosa fa |
+| --- | --- |
+| `unity/app-yolo/PubblicaRilevamenti.cs` | Una volta al secondo pubblica l'ultimo risultato di YOLO sul topic `unirc-diies-xr/rilevamenti/<postazione>`: postazione, modalità (`visore` o `edge`), ora, numero di oggetti e per ognuno classe e confidenza. Pubblica anche "nessun oggetto". Riconnessione automatica al broker ogni 5 s |
+| `unity/app-yolo/SentisInferenceRunManager.cs` | Conserva la confidenza di ogni oggetto dopo la Non-Max Suppression e passa il risultato a `PubblicaRilevamenti` |
+| `ponte/ponte_mongodb.py` | Salva ogni messaggio nella collection `rilevamenti` e applica la regola "area occupata troppo a lungo" |
+
+**Regola "area occupata troppo a lungo"** (nel ponte, quindi attiva anche se nessuno guarda il visore): quando compare una persona scrive in `eventi` `inizio_occupazione`; oltre 60 s (`SOGLIA_OCCUPAZIONE_S`) scrive una sola volta `occupazione_lunga`; quando la persona se ne va scrive `fine_occupazione` con la durata. Nei dati reali la classe *person* "lampeggia" (assente per 1–2 s anche con la persona presente), quindi l'area diventa libera solo dopo 5 s di fila senza persone (`TOLLERANZA_S`): senza questa tolleranza ogni buco creerebbe un'occupazione falsa.
+
 ## Architettura locale: broker MQTT e storico dei dati
 
 Su indicazione del relatore tutta l'architettura gira all'interno del laboratorio, senza servizi cloud:
