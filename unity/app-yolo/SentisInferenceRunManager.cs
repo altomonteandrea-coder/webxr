@@ -117,13 +117,13 @@ namespace PassthroughCameraSamples.MultiObjectDetection
             // Modifica tesi (offloading edge): prova prima il server sul PC; se fallisce, prosegue sul visore
             if (m_offloading != null && m_offloading.Attivo)
             {
-                yield return m_offloading.Rileva(targetTexture, m_inputSize, m_detections);
+                yield return m_offloading.Rileva(targetTexture, m_inputSize, m_detections, m_confidenze);
                 if (m_offloading.UltimaRiuscita)
                 {
                     // Il pannello del benchmark mostra il tempo totale dell'offloading (codifica + rete + server)
                     MisuraPrestazioni.RegistraInferenza(m_offloading.MsTotale, m_detections.Count, true);
-                    // Modifica tesi (YOLO su MQTT): con l'offloading la confidenza non viene passata
-                    PubblicaRilevamenti.Registra(m_detections, null, true);
+                    // Modifica tesi (YOLO su MQTT): la confidenza arriva dal server
+                    PubblicaRilevamenti.Registra(m_detections, m_confidenze, true);
 
                     if (!m_cameraAccess.IsPlaying || m_detectionManager.m_spatialAnchor == null || !m_detectionManager.m_spatialAnchor.IsTracked)
                     {

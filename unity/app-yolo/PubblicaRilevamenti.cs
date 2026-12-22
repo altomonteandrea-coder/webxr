@@ -53,7 +53,7 @@ public class PubblicaRilevamenti : MonoBehaviour
     }
 
     // Chiamata da SentisInferenceRunManager dopo ogni inferenza.
-    // confidenze può essere null (con l'offloading il valore non viene passato).
+    // confidenze può essere null: in quel caso il messaggio non contiene la confidenza.
     public static void Registra(List<(int classId, Vector4 boundingBox)> rilevamenti, List<float> confidenze, bool edge)
     {
         if (istanza == null) return;
