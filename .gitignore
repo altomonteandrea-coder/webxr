@@ -8,3 +8,4 @@ __pycache__/
 # Server edge: modello scaricato da Ultralytics e immagini di prova
 edge/*.pt
 edge/*.jpg
+edge/venv/
